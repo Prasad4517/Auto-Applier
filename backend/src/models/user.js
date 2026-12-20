@@ -11,6 +11,7 @@ module.exports = (sequelize, DataTypes) => {
     name: { type: DataTypes.STRING(100), allowNull: false },
     email: { type: DataTypes.STRING(254), allowNull: false },
     password_hash: { type: DataTypes.STRING(255), allowNull: false },
+    email_verified_at: { type: DataTypes.DATE, allowNull: true },
     status: {
       type: DataTypes.ENUM('active', 'inactive', 'suspended'),
       allowNull: false,
@@ -24,13 +25,15 @@ module.exports = (sequelize, DataTypes) => {
     indexes: [{ unique: true, name: 'users_email_unique', fields: ['email'] }],
   });
 
-  User.associate = ({ Resume, UserProfile, JobMatch, Notification, NotificationPreference, Application }) => {
+  User.associate = ({ Resume, UserProfile, JobMatch, Notification, NotificationPreference, Application, AuthToken, UserSession }) => {
     User.hasMany(Resume, { as: 'resumes', foreignKey: 'user_id', onDelete: 'CASCADE', onUpdate: 'CASCADE' });
     User.hasOne(UserProfile, { as: 'profile', foreignKey: 'user_id', onDelete: 'CASCADE', onUpdate: 'CASCADE' });
     User.hasMany(JobMatch, { as: 'jobMatches', foreignKey: 'user_id', onDelete: 'CASCADE', onUpdate: 'CASCADE' });
     User.hasMany(Notification, { as: 'notifications', foreignKey: 'user_id', onDelete: 'CASCADE', onUpdate: 'CASCADE' });
     User.hasOne(NotificationPreference, { as: 'notificationPreferences', foreignKey: 'user_id', onDelete: 'CASCADE', onUpdate: 'CASCADE' });
     User.hasMany(Application, { as: 'applications', foreignKey: 'user_id', onDelete: 'CASCADE', onUpdate: 'CASCADE' });
+    User.hasMany(AuthToken, { as: 'authTokens', foreignKey: 'user_id', onDelete: 'CASCADE', onUpdate: 'CASCADE' });
+    User.hasMany(UserSession, { as: 'sessions', foreignKey: 'user_id', onDelete: 'CASCADE', onUpdate: 'CASCADE' });
   };
 
   return User;

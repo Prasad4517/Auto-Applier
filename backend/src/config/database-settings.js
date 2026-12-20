@@ -52,6 +52,9 @@ function getDatabaseSettings() {
   if (pool.min > pool.max) {
     throw new Error('DB_POOL_MIN must not be greater than DB_POOL_MAX.');
   }
+  if (process.env.DISCOVERY_ENABLED === 'true' && pool.max < 2) {
+    throw new Error('DB_POOL_MAX must be at least 2 while discovery is enabled because discovery holds a MariaDB advisory lock during the run.');
+  }
 
   return {
     environment,
@@ -73,7 +76,9 @@ function getDatabaseSettings() {
       timestamps: true,
       underscored: true,
     },
-    logging: environment === 'development' ? console.log : false,
+    // Query text can contain email addresses and other user input. Keep it off unless
+    // a developer explicitly opts in locally for a short debugging session.
+    logging: environment !== 'production' && process.env.DB_LOGGING === 'true' ? console.log : false,
   };
 }
 

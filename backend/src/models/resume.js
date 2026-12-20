@@ -16,7 +16,17 @@ module.exports = (sequelize, DataTypes) => {
     parsed_text: { type: DataTypes.TEXT('long'), allowNull: true },
     extracted_data: { type: DataTypes.JSON, allowNull: true },
     parsing_status: {
-      type: DataTypes.ENUM('pending', 'processing', 'completed', 'failed'),
+      type: DataTypes.ENUM('pending', 'processing', 'review_required', 'completed', 'failed'),
+      allowNull: false,
+      defaultValue: 'pending',
+    },
+    processing_attempts: { type: DataTypes.SMALLINT.UNSIGNED, allowNull: false, defaultValue: 0 },
+    processing_started_at: { type: DataTypes.DATE, allowNull: true },
+    next_attempt_at: { type: DataTypes.DATE, allowNull: true },
+    processing_error_code: { type: DataTypes.STRING(64), allowNull: true },
+    ai_processing_consent_at: { type: DataTypes.DATE, allowNull: true },
+    malware_scan_status: {
+      type: DataTypes.ENUM('pending', 'clean', 'infected', 'unavailable'),
       allowNull: false,
       defaultValue: 'pending',
     },
@@ -31,6 +41,7 @@ module.exports = (sequelize, DataTypes) => {
       { name: 'resumes_id_user_unique', unique: true, fields: ['id', 'user_id'] },
       { name: 'resumes_user_primary_idx', fields: ['user_id', 'is_primary'] },
       { name: 'resumes_user_created_idx', fields: ['user_id', 'created_at'] },
+      { name: 'resumes_status_retry_idx', fields: ['parsing_status', 'next_attempt_at', 'processing_started_at'] },
     ],
   });
 

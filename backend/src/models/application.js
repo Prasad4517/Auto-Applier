@@ -33,6 +33,10 @@ module.exports = (sequelize, DataTypes) => {
     applied_at: { type: DataTypes.DATE, allowNull: true },
     external_application_url: { type: DataTypes.STRING(1000), allowNull: true },
     notes: { type: DataTypes.TEXT, allowNull: true },
+    draft_subject: { type: DataTypes.STRING(255), allowNull: true },
+    draft_body: { type: DataTypes.TEXT, allowNull: true },
+    drafted_at: { type: DataTypes.DATE, allowNull: true },
+    user_approved_at: { type: DataTypes.DATE, allowNull: true },
   }, {
     tableName: 'applications',
     timestamps: true,

@@ -21,6 +21,9 @@ pnpm-debug.log*
 lerna-debug.log*
 **/coverage/
 
+# Private user uploads are local runtime data, never source control content
+backend/storage/
+
 # Generated builds and local caches
 **/dist/
 **/dist-ssr/

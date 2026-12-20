@@ -1,0 +1,491 @@
+'use strict';
+
+const crypto = require('node:crypto');
+const { QueryTypes, Op } = require('sequelize');
+const AppError = require('../../errors/app-error');
+const settings = require('../../config/discovery-settings');
+const authSettings = require('../../config/auth-settings');
+const aiSettings = require('../../config/discovery-ai-settings');
+const { sendDiscoveryNotification } = require('../../services/email-service');
+const { sequelize, User, UserProfile, Resume, Job, JobMatch, WalkinDrive, Notification, NotificationPreference, DiscoveryRun, DiscoveryDailyUsage } = require('../../models');
+const { searchWeb, DiscoveryProviderError } = require('./brave-search-service');
+const { extractPageContent, ContentExtractionError, isBlockedHost, normalizeSourceUrl } = require('./content-extractor');
+const { extractOpportunity, OpportunityExtractionError } = require('./opportunity-extractor');
+const { validateExtraction, indiaToday } = require('./opportunity-validator');
+const { calculateMatch } = require('./matching-service');
+const { buildSearchQueries } = require('./search-query-generator');
+
+const LOCK_NAME = 'auto_applier_discovery_v1';
+
+function sha256(value) {
+  return crypto.createHash('sha256').update(value).digest('hex');
+}
+
+function parseJsonArray(value) {
+  if (Array.isArray(value)) return value;
+  if (typeof value === 'string') {
+    try {
+      const parsed = JSON.parse(value);
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  }
+  return [];
+}
+
+function sourceHost(sourceUrl) {
+  try {
+    return new URL(sourceUrl).hostname.replace(/^www\./i, '').toLowerCase().slice(0, 100);
+  } catch {
+    return 'unknown';
+  }
+}
+
+function stableFingerprint(parts) {
+  return sha256(parts.map((part) => String(part || '').trim().toLowerCase()).join('|'));
+}
+
+async function withDiscoveryLock(task) {
+  const connection = await sequelize.connectionManager.getConnection({ type: 'WRITE' });
+  let locked = false;
+  try {
+    const result = await sequelize.query('SELECT GET_LOCK(:lockName, 0) AS acquired', {
+      replacements: { lockName: LOCK_NAME },
+      type: QueryTypes.SELECT,
+      connection,
+    });
+    locked = Number(result[0]?.acquired) === 1;
+    if (!locked) throw new AppError(409, 'DISCOVERY_ALREADY_RUNNING', 'A discovery run is already in progress.');
+    return await task();
+  } finally {
+    if (locked) {
+      await sequelize.query('SELECT RELEASE_LOCK(:lockName)', {
+        replacements: { lockName: LOCK_NAME },
+        type: QueryTypes.SELECT,
+        connection,
+      }).catch(() => {});
+    }
+    await sequelize.connectionManager.releaseConnection(connection);
+  }
+}
+
+async function createRun(runType) {
+  return DiscoveryRun.create({
+    run_type: runType,
+    status: 'running',
+    started_at: new Date(),
+  });
+}
+
+async function reserveApiRequest(run) {
+  if (run.api_requests >= settings.maxRequestsPerRun) {
+    throw new AppError(429, 'DISCOVERY_RUN_LIMIT_REACHED', 'This discovery run reached its configured request limit.');
+  }
+  const today = indiaToday();
+  const [usage] = await DiscoveryDailyUsage.findOrCreate({
+    where: { usage_date: today },
+    defaults: { usage_date: today, requests_used: 0, updated_at: new Date() },
+  });
+  if (usage.requests_used >= settings.dailyRequestLimit) {
+    throw new AppError(429, 'DISCOVERY_DAILY_LIMIT_REACHED', 'The daily Brave Search request limit has been reached.');
+  }
+  await usage.update({ requests_used: usage.requests_used + 1, updated_at: new Date() });
+  await run.update({ api_requests: run.api_requests + 1 });
+}
+
+function assertDiscoveryConfigured() {
+  if (!settings.enabled) {
+    throw new AppError(503, 'DISCOVERY_DISABLED', 'Discovery is disabled. Configure and enable it in backend/.env.');
+  }
+  if (!settings.braveSearchApiKey) {
+    throw new AppError(503, 'BRAVE_NOT_CONFIGURED', 'Add BRAVE_SEARCH_API_KEY to backend/.env to enable discovery.');
+  }
+  if (!settings.storageRightsConfirmed) {
+    throw new AppError(503, 'BRAVE_STORAGE_RIGHTS_REQUIRED', 'Persistent discovery requires a written Brave agreement that permits storage and the intended processing of Search Results.');
+  }
+  if (settings.allowedSourceHosts.length === 0) {
+    throw new AppError(503, 'DISCOVERY_SOURCES_NOT_APPROVED', 'Add source domains to DISCOVERY_ALLOWED_SOURCE_HOSTS only after confirming permission to process those pages.');
+  }
+  if (!aiSettings.openAiApiKey) {
+    throw new AppError(503, 'OPENAI_NOT_CONFIGURED', 'Add OPENAI_API_KEY to backend/.env to extract verified opportunity details.');
+  }
+}
+
+async function loadProfiles() {
+  return UserProfile.findAll({
+    include: [{
+      model: User,
+      as: 'user',
+      required: true,
+      where: {
+        status: 'active',
+        email_verified_at: { [Op.not]: null },
+      },
+      attributes: ['id', 'name', 'email'],
+    }],
+  });
+}
+
+function toJobRecord(opportunity, now) {
+  const fingerprint = stableFingerprint(opportunity.fingerprintFields);
+  return {
+    title: opportunity.title,
+    company_name: opportunity.companyName,
+    description: opportunity.description,
+    responsibilities: opportunity.responsibilities,
+    required_skills: opportunity.requiredSkills,
+    preferred_skills: opportunity.preferredSkills,
+    requirements: {
+      education: opportunity.education,
+      experience_min_months: opportunity.experienceMinMonths,
+      experience_max_months: opportunity.experienceMaxMonths,
+    },
+    experience_min_months: opportunity.experienceMinMonths,
+    experience_max_months: opportunity.experienceMaxMonths,
+    experience_min_is_strict: opportunity.experienceMinIsStrict,
+    experience_max_is_strict: opportunity.experienceMaxIsStrict,
+    employment_type: opportunity.employmentType,
+    work_mode: opportunity.workMode,
+    salary_text: opportunity.salaryText,
+    joining_preference: opportunity.joiningPreference,
+    salary_currency: 'INR',
+    country: opportunity.country,
+    city: opportunity.city,
+    state: opportunity.state,
+    source_name: opportunity.sourceName,
+    source_url: opportunity.sourceUrl,
+    source_urls: opportunity.sourceUrls,
+    fingerprint,
+    application_method: 'email',
+    hr_email: opportunity.hrEmail,
+    email_application_evidence: opportunity.emailApplicationEvidence,
+    application_url: opportunity.applicationUrl,
+    application_deadline: opportunity.applicationDeadline ? new Date(`${opportunity.applicationDeadline}T00:00:00.000Z`) : null,
+    posted_at: opportunity.postedAt,
+    job_status: opportunity.jobStatus,
+    verification_status: opportunity.verificationStatus,
+    field_evidence: opportunity.fieldEvidence,
+    last_seen_at: now,
+    last_verified_at: now,
+  };
+}
+
+function mergeSourceUrls(existingValue, sourceUrl) {
+  const values = parseJsonArray(existingValue).filter((value) => typeof value === 'string');
+  return [...new Set([...values, sourceUrl])].slice(0, 50);
+}
+
+function mergeFieldEvidence(existingValue, incomingValue) {
+  const existing = existingValue && typeof existingValue === 'object' && !Array.isArray(existingValue) ? existingValue : {};
+  const incoming = incomingValue && typeof incomingValue === 'object' && !Array.isArray(incomingValue) ? incomingValue : {};
+  return { ...existing, ...incoming };
+}
+
+function retainExistingDetails(existing, incoming, { preserveSource = true } = {}) {
+  const values = { ...incoming };
+  for (const [key, value] of Object.entries(values)) {
+    if (value === null || value === undefined || (Array.isArray(value) && value.length === 0)) {
+      values[key] = existing[key];
+    }
+  }
+  values.source_urls = mergeSourceUrls(existing.source_urls, incoming.source_url);
+  values.field_evidence = mergeFieldEvidence(existing.field_evidence, incoming.field_evidence);
+  if (preserveSource) {
+    values.source_url = existing.source_url || incoming.source_url;
+    values.source_name = existing.source_name || incoming.source_name;
+  }
+  return values;
+}
+
+async function saveJob(opportunity) {
+  const now = new Date();
+  const values = toJobRecord(opportunity, now);
+  let job = await Job.findOne({ where: { fingerprint: values.fingerprint } });
+  if (!job) job = await Job.findOne({ where: { source_url: values.source_url } });
+  if (job) {
+    await job.update({
+      ...retainExistingDetails(job, values),
+    });
+    return { job, created: false };
+  }
+  return { job: await Job.create(values), created: true };
+}
+
+function toWalkinRecord(opportunity, now) {
+  return {
+    company_name: opportunity.companyName,
+    job_title: opportunity.title,
+    description: opportunity.description,
+    required_skills: opportunity.requiredSkills,
+    preferred_skills: opportunity.preferredSkills,
+    responsibilities: opportunity.responsibilities,
+    employment_type: opportunity.employmentType,
+    work_mode: opportunity.workMode,
+    salary_text: opportunity.salaryText,
+    education: opportunity.education,
+    passing_years: opportunity.passingYears,
+    graduation_years_are_strict: opportunity.graduationYearsAreStrict,
+    experience_min_months: opportunity.experienceMinMonths,
+    experience_max_months: opportunity.experienceMaxMonths,
+    experience_min_is_strict: opportunity.experienceMinIsStrict,
+    experience_max_is_strict: opportunity.experienceMaxIsStrict,
+    drive_date: opportunity.driveDate,
+    reporting_start_time: opportunity.reportingStartTime,
+    reporting_end_time: opportunity.reportingEndTime,
+    venue_address: opportunity.venueAddress,
+    city: opportunity.city,
+    state: opportunity.state,
+    country: opportunity.country,
+    documents_required: opportunity.documentsRequired,
+    interview_rounds: opportunity.interviewRounds,
+    registration_url: opportunity.registrationUrl,
+    registration_deadline: opportunity.registrationDeadline,
+    contact_email: opportunity.contactEmail,
+    contact_email_evidence: opportunity.contactEmailEvidence,
+    source_name: opportunity.sourceName,
+    source_url: opportunity.sourceUrl,
+    source_urls: opportunity.sourceUrls,
+    fingerprint: stableFingerprint(opportunity.fingerprintFields),
+    field_evidence: opportunity.fieldEvidence,
+    verification_status: opportunity.verificationStatus,
+    drive_status: opportunity.driveStatus,
+    posted_at: opportunity.postedAt,
+    last_seen_at: now,
+    last_verified_at: opportunity.verificationStatus === 'verified_from_source' ? now : null,
+  };
+}
+
+async function saveWalkin(opportunity) {
+  const now = new Date();
+  const values = toWalkinRecord(opportunity, now);
+  let drive = await WalkinDrive.findOne({ where: { fingerprint: values.fingerprint } });
+  if (!drive) drive = await WalkinDrive.findOne({ where: { source_url: values.source_url } });
+  if (drive) {
+    await drive.update({
+      ...retainExistingDetails(drive, values),
+    });
+    return { drive, created: false };
+  }
+  return { drive: await WalkinDrive.create(values), created: true };
+}
+
+async function createMatchNotification(user, opportunityType, opportunity, match) {
+  if (match.eligibility_status === 'ineligible') return false;
+  if (match.match_score === null || match.match_score < 35) return false;
+  const type = opportunityType === 'walkin' ? 'walkin_drive' : 'job_match';
+  const referenceId = opportunity.id;
+  const dedupeKey = sha256(`${user.id}|${type}|${referenceId}`);
+  const preference = await NotificationPreference.findOrCreate({
+    where: { user_id: user.id },
+    defaults: { user_id: user.id },
+  }).then(([record]) => record);
+  const categoryEnabled = opportunityType === 'walkin' ? preference.walkin_alerts : preference.new_job_alerts;
+  const createInApp = preference.in_app_enabled && categoryEnabled;
+  const sendEmail = settings.emailNotificationsEnabled && preference.email_enabled && categoryEnabled;
+  if (!createInApp && !sendEmail) return false;
+
+  const titleText = opportunityType === 'walkin'
+    ? `Walk-in drive: ${opportunity.job_title}`
+    : `Job match: ${opportunity.title}`;
+  const location = [opportunity.city, opportunity.state, opportunity.country].filter(Boolean).join(', ') || 'Location not listed';
+  const message = opportunityType === 'walkin'
+    ? `${opportunity.company_name} · ${location}. ${opportunity.drive_date ? `Drive date: ${opportunity.drive_date}.` : 'The drive date is unverified.'} ${match.explanation}`
+    : `${opportunity.company_name} · ${location}. Apply by email to ${opportunity.hr_email}. Match score: ${match.match_score ?? 'unknown'}%.`;
+  const [notification, created] = await Notification.findOrCreate({
+    where: { dedupe_key: dedupeKey },
+    defaults: {
+      user_id: user.id,
+      type,
+      title: titleText.slice(0, 255),
+      message: message.slice(0, 4000),
+      reference_type: opportunityType,
+      reference_id: referenceId,
+      dedupe_key: dedupeKey,
+      email_status: sendEmail ? 'pending' : 'not_requested',
+    },
+  });
+  if (sendEmail && (created || notification.email_status === 'failed' || notification.email_status === 'pending')) {
+    try {
+      await notification.update({ email_status: 'pending', email_error_code: null });
+      await sendDiscoveryNotification(user, notification, opportunity);
+      await notification.update({ email_status: 'sent', email_sent_at: new Date(), email_error_code: null });
+    } catch {
+      await notification.update({ email_status: 'failed', email_error_code: 'EMAIL_DELIVERY_FAILED' });
+    }
+  }
+  return created && notification.id;
+}
+
+async function persistMatches(profiles, opportunity, opportunityType) {
+  for (const profile of profiles) {
+    const user = profile.user;
+    const match = calculateMatch(profile, opportunity, opportunityType);
+    if (match.eligibility_status === 'ineligible' || match.match_score === null || match.match_score < 35) continue;
+    if (opportunityType === 'job') {
+      const resume = await Resume.findOne({ where: { user_id: user.id, is_primary: true }, attributes: ['id'] });
+      if (resume) {
+        const [record] = await JobMatch.findOrCreate({
+          where: { user_id: user.id, job_id: opportunity.id, resume_id: resume.id },
+          defaults: {
+            user_id: user.id,
+            job_id: opportunity.id,
+            resume_id: resume.id,
+            match_score: match.match_score ?? 0,
+            eligibility_status: match.eligibility_status,
+            matched_skills: match.matched_skills,
+            missing_skills: match.missing_skills,
+            explanation: match.explanation,
+          },
+        });
+        if (record) {
+          await record.update({
+            match_score: match.match_score ?? 0,
+            eligibility_status: match.eligibility_status,
+            matched_skills: match.matched_skills,
+            missing_skills: match.missing_skills,
+            explanation: match.explanation,
+          });
+        }
+      }
+    }
+    await createMatchNotification(user, opportunityType, opportunity, match);
+  }
+}
+
+async function processOpportunity(result, profiles, run) {
+  let page;
+  try {
+    page = await extractPageContent(result.url);
+  } catch (error) {
+    if (error instanceof ContentExtractionError) return null;
+    return null;
+  }
+  const extracted = await extractOpportunity(page);
+  const opportunity = validateExtraction(extracted, page.text, page.canonicalUrl, sourceHost(page.canonicalUrl));
+  if (!opportunity) return null;
+
+  if (opportunity.type === 'email_job') {
+    const { job, created } = await saveJob(opportunity);
+    await persistMatches(profiles, job, 'job');
+    if (created) await run.increment('jobs_saved', { by: 1 });
+    return 'job';
+  }
+  const { drive, created } = await saveWalkin(opportunity);
+  await persistMatches(profiles, drive, 'walkin');
+  if (created) await run.increment('drives_saved', { by: 1 });
+  return 'walkin';
+}
+
+async function runDiscovery(runType = 'manual') {
+  assertDiscoveryConfigured();
+  if (!['manual', 'scheduled'].includes(runType)) {
+    throw new AppError(400, 'INVALID_DISCOVERY_RUN_TYPE', 'The discovery run type is invalid.');
+  }
+
+  return withDiscoveryLock(async () => {
+    const run = await createRun(runType);
+    const seenUrls = new Set();
+    let pagesProcessed = 0;
+    let stopReason = null;
+    try {
+      const profiles = await loadProfiles();
+      const runNumber = await DiscoveryRun.count();
+      const queries = buildSearchQueries(profiles, settings.maxQueriesPerRun, Math.max(0, runNumber - 1));
+      for (const item of queries) {
+        for (let offset = 0; offset < settings.maxPagesPerQuery; offset += 1) {
+          let resultPage;
+          try {
+            resultPage = await searchWeb(item.query, {
+              offset,
+                freshness: 'pm',
+              reserveRequest: () => reserveApiRequest(run),
+            });
+          } catch (error) {
+            if (error?.code === 'DISCOVERY_RUN_LIMIT_REACHED' || error?.code === 'DISCOVERY_DAILY_LIMIT_REACHED') {
+              stopReason = error.code;
+              break;
+            }
+            if (error instanceof DiscoveryProviderError) {
+              await run.update({ error_code: error.code });
+              if (error.retryable || error.code === 'BRAVE_AUTH_FAILED' || error.code === 'BRAVE_CREDIT_EXHAUSTED') {
+                stopReason = error.code;
+                break;
+              }
+              continue;
+            }
+            throw error;
+          }
+
+          await run.increment('results_seen', { by: resultPage.results.length });
+          for (const result of resultPage.results) {
+            if (pagesProcessed >= settings.maxPagesToExtractPerRun) break;
+            let url;
+            try {
+              url = new URL(result.url);
+            } catch {
+              continue;
+            }
+            if (url.protocol !== 'https:' || isBlockedHost(url.hostname)) continue;
+            const sourceHostName = url.hostname.toLowerCase().replace(/\.$/, '').replace(/^www\./, '');
+            if (!settings.allowedSourceHosts.some((host) => sourceHostName === host || sourceHostName.endsWith(`.${host}`))) continue;
+            const normalizedUrl = normalizeSourceUrl(url.toString());
+            if (seenUrls.has(normalizedUrl)) continue;
+            seenUrls.add(normalizedUrl);
+            pagesProcessed += 1;
+            await run.update({ pages_processed: pagesProcessed });
+            try {
+              await processOpportunity({ ...result, url: normalizedUrl }, profiles, run);
+            } catch (error) {
+              if (error instanceof OpportunityExtractionError) {
+                await run.update({ error_code: error.code });
+                if (error.retryable || error.code === 'OPENAI_AUTH_FAILED' || error.code === 'OPENAI_NOT_CONFIGURED') {
+                  stopReason = error.code;
+                  break;
+                }
+                continue;
+              }
+              throw error;
+            }
+          }
+          if (pagesProcessed >= settings.maxPagesToExtractPerRun || stopReason || !resultPage.moreResultsAvailable) break;
+        }
+        if (pagesProcessed >= settings.maxPagesToExtractPerRun || stopReason) break;
+      }
+      await run.update({
+        status: stopReason ? 'partial' : 'succeeded',
+        error_code: stopReason,
+        pages_processed: pagesProcessed,
+        finished_at: new Date(),
+      });
+      return run.reload();
+    } catch (error) {
+      const code = typeof error?.code === 'string' && /^[A-Z0-9_]{2,64}$/.test(error.code) ? error.code : 'DISCOVERY_RUN_FAILED';
+      await run.update({ status: 'failed', error_code: code, pages_processed: pagesProcessed, finished_at: new Date() }).catch(() => {});
+      throw error;
+    }
+  });
+}
+
+async function getDiscoveryStatus() {
+  const latestRun = await DiscoveryRun.findOne({
+    order: [['created_at', 'DESC']],
+    attributes: ['id', 'run_type', 'status', 'api_requests', 'results_seen', 'pages_processed', 'jobs_saved', 'drives_saved', 'error_code', 'started_at', 'finished_at'],
+  });
+  const usage = await DiscoveryDailyUsage.findByPk(indiaToday(), { attributes: ['requests_used'] });
+  return {
+    enabled: settings.enabled,
+    apiKeyConfigured: Boolean(settings.braveSearchApiKey),
+    openAiConfigured: Boolean(aiSettings.openAiApiKey),
+    storageRightsConfirmed: settings.storageRightsConfirmed,
+    allowedSourceHostCount: settings.allowedSourceHosts.length,
+    canPersistResults: settings.enabled && Boolean(settings.braveSearchApiKey) && settings.storageRightsConfirmed && settings.allowedSourceHosts.length > 0 && Boolean(aiSettings.openAiApiKey),
+    emailNotificationsEnabled: settings.emailNotificationsEnabled,
+    emailProviderConfigured: Boolean(authSettings.resendApiKey && authSettings.emailFrom),
+    dailyRequestLimit: settings.dailyRequestLimit,
+    requestsUsedToday: usage?.requests_used || 0,
+    latestRun,
+  };
+}
+
+module.exports = { assertDiscoveryConfigured, getDiscoveryStatus, runDiscovery };

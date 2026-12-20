@@ -16,6 +16,14 @@ module.exports = (sequelize, DataTypes) => {
     reference_id: { type: DataTypes.UUID, allowNull: true },
     is_read: { type: DataTypes.BOOLEAN, allowNull: false, defaultValue: false },
     read_at: { type: DataTypes.DATE, allowNull: true },
+    dedupe_key: { type: DataTypes.CHAR(64), allowNull: true, unique: true },
+    email_status: {
+      type: DataTypes.ENUM('not_requested', 'pending', 'sent', 'failed'),
+      allowNull: false,
+      defaultValue: 'not_requested',
+    },
+    email_error_code: { type: DataTypes.STRING(64), allowNull: true },
+    email_sent_at: { type: DataTypes.DATE, allowNull: true },
   }, {
     tableName: 'notifications',
     timestamps: true,
