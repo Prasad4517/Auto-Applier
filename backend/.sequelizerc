@@ -1,0 +1,10 @@
+'use strict';
+
+const path = require('node:path');
+
+module.exports = {
+  config: path.resolve(__dirname, 'src/config/config.js'),
+  'models-path': path.resolve(__dirname, 'src/models'),
+  'migrations-path': path.resolve(__dirname, 'src/migrations'),
+  'seeders-path': path.resolve(__dirname, 'src/seeders'),
+};
