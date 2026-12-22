@@ -4,7 +4,9 @@ import { Link } from 'react-router-dom'
 import { discoveryApi } from '../api/discovery-api'
 import { useAuth } from '../auth/useAuth'
 import OpportunityFilters from '../components/OpportunityFilters'
+import OpportunityPagination from '../components/OpportunityPagination'
 import OpportunitySourceFooter from '../components/OpportunitySourceFooter'
+import SourceEvidenceDetails from '../components/SourceEvidenceDetails'
 import WorkspaceHeader from '../components/WorkspaceHeader'
 import WorkspaceSectionTabs from '../components/WorkspaceSectionTabs'
 import { listText, locationLabel, safeHttpUrl, walkinDateInfo } from '../utils/opportunity-display'
@@ -24,9 +26,11 @@ function dateStatus(daysLeft) {
 
 function evidenceFor(drive) {
   const evidence = drive.field_evidence && typeof drive.field_evidence === 'object' ? drive.field_evidence : {}
+  const dateEvidence = evidence.driveDate || evidence.drive_date
+  const venueEvidence = evidence.venueAddress || evidence.venue_address
   const parts = [
-    evidence.driveDate?.evidence ? `Date: ${evidence.driveDate.evidence}` : '',
-    evidence.venueAddress?.evidence ? `Venue: ${evidence.venueAddress.evidence}` : '',
+    dateEvidence?.evidence ? `Date: ${dateEvidence.evidence}` : '',
+    venueEvidence?.evidence ? `Venue: ${venueEvidence.evidence}` : '',
   ].filter(Boolean)
   return parts.join(' | ') || null
 }
@@ -54,20 +58,22 @@ export default function WalkinDrivesPage() {
   const [error, setError] = useState('')
   const [loading, setLoading] = useState(true)
   const [profileRequired, setProfileRequired] = useState(false)
+  const [pagination, setPagination] = useState({ page: 1, limit: 30, total: 0 })
   const [signOutError, setSignOutError] = useState('')
   const [filters, setFilters] = useState({ verification: 'all', location: 'all', sort: 'soonest' })
 
-  const load = useCallback(async (query = '') => {
+  const load = useCallback(async (query = '', page = 1) => {
     const currentRequest = ++requestId.current
     setLoading(true)
     setError('')
     setDrives([])
     setProfileRequired(false)
     try {
-      const result = await discoveryApi.walkinDrives({ q: query, page: 1, limit: 30 })
+      const result = await discoveryApi.walkinDrives({ q: query, page, limit: 30 })
       if (currentRequest !== requestId.current) return
       setDrives(Array.isArray(result?.drives) ? result.drives : [])
       setProfileRequired(Boolean(result?.profileRequired))
+      setPagination({ page: result?.page || page, limit: result?.limit || 30, total: result?.total || 0 })
     } catch (requestError) {
       if (currentRequest === requestId.current) setError(requestError.message || 'Could not load walk-in drives.')
     } finally {
@@ -76,8 +82,11 @@ export default function WalkinDrivesPage() {
   }, [])
 
   useEffect(() => {
-    void load('')
-    return () => { requestId.current += 1 }
+    const timer = window.setTimeout(() => { void load('') }, 0)
+    return () => {
+      window.clearTimeout(timer)
+      requestId.current += 1
+    }
   }, [load])
 
   const filterLocations = useMemo(() => [...new Set(drives.map(locationLabel).filter((value) => value !== 'Location not listed'))].sort(), [drives])
@@ -105,7 +114,7 @@ export default function WalkinDrivesPage() {
     const query = search.trim()
     setSubmittedSearch(query)
     resetFilters()
-    await load(query)
+    await load(query, 1)
   }
 
   async function handleSignOut() {
@@ -124,7 +133,7 @@ export default function WalkinDrivesPage() {
           </div>
           <Link className="secondary-button" to="/profile">Update matching profile <ArrowRight size={15} /></Link>
         </div>
-        <WorkspaceSectionTabs label="Opportunity type" active="/walk-in-drives" items={[{ to: '/jobs', label: 'Email application jobs' }, { to: '/walk-in-drives', label: 'Walk-in drives' }]} />
+        <WorkspaceSectionTabs label="Opportunity type" active="/walk-in-drives" items={[{ to: '/jobs', label: 'Job opportunities' }, { to: '/walk-in-drives', label: 'Walk-in drives' }]} />
 
         <form className="opportunity-search" onSubmit={handleSearch} role="search">
           <Search size={17} aria-hidden="true" />
@@ -137,13 +146,13 @@ export default function WalkinDrivesPage() {
         {loading ? (
           <div className="opportunity-skeleton-list" aria-label="Loading walk-in drives" aria-busy="true"><span /><span /><span /></div>
         ) : error ? (
-          <div className="opportunity-empty"><CalendarDays size={24} /><h2>Walk-in drives could not be loaded</h2><p>Retry the search to check for current drive information.</p><button className="secondary-button" type="button" onClick={() => load(submittedSearch)}>Retry search</button></div>
+          <div className="opportunity-empty"><CalendarDays size={24} /><h2>Walk-in drives could not be loaded</h2><p>Retry the search to check for current drive information.</p><button className="secondary-button" type="button" onClick={() => load(submittedSearch, pagination.page)}>Retry search</button></div>
         ) : profileRequired ? (
           <div className="opportunity-empty"><Users size={24} /><h2>Add your confirmed candidate profile</h2><p>We use your confirmed details to find relevant drives. Potentially useful experience mismatches remain visible with their conditions.</p><Link className="primary-button" to="/resume">Review your resume <ArrowRight size={15} /></Link></div>
         ) : drives.length === 0 ? (
-          <div className="opportunity-empty"><CalendarDays size={24} /><h2>No upcoming drives found</h2><p>Drive notices include the original source and show when the date or venue needs confirmation.</p><Link className="secondary-button" to="/jobs">Browse email application jobs <ArrowRight size={15} /></Link></div>
+          pagination.total > 0 ? <div className="opportunity-empty"><Search size={24} /><h2>No qualifying drives on this page</h2><p>These source records did not meet your current profile match threshold. Check another result page or update your profile.</p><Link className="secondary-button" to="/profile">Review matching profile <ArrowRight size={15} /></Link></div> : <div className="opportunity-empty"><CalendarDays size={24} /><h2>No upcoming drives found</h2><p>Drive notices include the original source and show when the date or venue needs confirmation.</p><Link className="secondary-button" to="/jobs">Browse job opportunities <ArrowRight size={15} /></Link></div>
         ) : filteredDrives.length === 0 ? (
-          <div className="opportunity-empty"><Search size={24} /><h2>No drives match these filters</h2><p>Clear the filters to see all matching walk-in and off-campus drives.</p><button className="secondary-button" type="button" onClick={resetFilters}>Clear filters</button></div>
+          <div className="opportunity-empty"><Search size={24} /><h2>No drives on this page match these filters</h2><p>Clear the filters or check another result page.</p><button className="secondary-button" type="button" onClick={resetFilters}>Clear filters</button></div>
         ) : (
           <div className="opportunity-list">
             {filteredDrives.map((drive) => {
@@ -159,6 +168,9 @@ export default function WalkinDrivesPage() {
                 : 'Not listed'
               const evidence = evidenceFor(drive)
               const matchScore = Number.isFinite(drive.match?.match_score) ? `${drive.match.match_score}%` : 'Not available'
+              const matchNotes = Array.isArray(drive.match?.components)
+                ? drive.match.components.filter((item) => item.note && item.status !== 'unknown').map((item) => item.note)
+                : []
               const registrationUrl = safeHttpUrl(drive.registration_url)
               return (
                 <article className={`opportunity-card opportunity-card--walkin${isSoon ? ' opportunity-card--soon' : ''}${hasPassed ? ' opportunity-card--past' : ''}`} key={drive.id}>
@@ -180,7 +192,14 @@ export default function WalkinDrivesPage() {
                     <div className="walkin-key-fact"><Users size={16} /><span><small>Experience</small><strong>{experience}</strong></span></div>
                   </div>
 
-                  {drive.match?.eligibility_status === 'partially_eligible' && <p className="match-explanation">{drive.match.explanation || 'This drive may still fit. Check the experience and eligibility conditions in the source.'}</p>}
+                  {drive.match && (drive.match.eligibility_status !== 'eligible' || drive.match.coverage_score < 100) && <div className="match-explanation">
+                    <p><strong>Match evidence coverage:</strong> {Number.isFinite(drive.match.coverage_score) ? `${drive.match.coverage_score}%` : 'unknown'}. The score uses confirmed profile details.</p>
+                    <p><strong>Eligibility:</strong> {drive.match.eligibility_status === 'ineligible' ? 'Strict criteria not met' : drive.match.eligibility_status === 'unknown' ? 'Not enough profile data' : 'Partial match'}.</p>
+                    {Array.isArray(drive.match.strict_failures) && drive.match.strict_failures.length > 0 && <p><strong>Strict eligibility:</strong> {drive.match.strict_failures.join(' ')}</p>}
+                    {matchNotes.length > 0 && <p><strong>Dimension notes:</strong> {matchNotes.join(' ')}</p>}
+                    {Array.isArray(drive.match.uncertainties) && drive.match.uncertainties.length > 0 && <p><strong>Unknown profile details:</strong> {drive.match.uncertainties.join(' ')}</p>}
+                    {Array.isArray(drive.match.components) && drive.match.components.length > 0 && <div className="match-breakdown" aria-label="Match dimension breakdown">{drive.match.components.map((item) => <span className={`match-component match-component--${item.status}`} key={item.dimension}>{item.dimension.replaceAll('_', ' ')}: {item.score === null ? 'Unknown' : `${item.score}%`} · {item.status}</span>)}</div>}
+                  </div>}
                   <details className="opportunity-details">
                     <summary>Drive and eligibility details <span aria-hidden="true">+</span></summary>
                     <div className="opportunity-details-content">
@@ -188,6 +207,7 @@ export default function WalkinDrivesPage() {
                       <div className="opportunity-details-grid">
                         <div><span>Reporting time</span><strong>{drive.reporting_start_time ? `${formatTime(drive.reporting_start_time)}${drive.reporting_end_time ? ` to ${formatTime(drive.reporting_end_time)}` : ''}` : 'Not listed'}</strong></div>
                         <div><span>Profile match</span><strong>{matchScore}</strong></div>
+                        <div><span>Eligibility</span><strong>{drive.match?.eligibility_status === 'ineligible' ? 'Strict criteria not met' : drive.match?.eligibility_status === 'unknown' ? 'Not enough profile data' : drive.match?.eligibility_status === 'partially_eligible' ? 'Partial match' : 'Eligible'}</strong></div>
                         <div><span>Required skills</span><strong>{listText(drive.required_skills) || 'Not listed'}</strong></div>
                         <div><span>Preferred skills</span><strong>{listText(drive.preferred_skills) || 'Not listed'}</strong></div>
                         <div><span>Work type</span><strong>{[drive.employment_type, drive.work_mode].filter(Boolean).join(' / ') || 'Not listed'}</strong></div>
@@ -207,12 +227,14 @@ export default function WalkinDrivesPage() {
                     {registrationUrl && <a className="text-link" href={registrationUrl} target="_blank" rel="noopener noreferrer">Registration <ExternalLink size={14} /></a>}
                   </div>
                   {!verified && <p className="opportunity-note">Confirm the date and venue on the original source before travelling. This drive has not been marked as verified.</p>}
+                  <SourceEvidenceDetails evidence={drive.field_evidence} excludeFields={['driveDate', 'drive_date', 'venueAddress', 'venue_address']} />
                   <OpportunitySourceFooter sourceUrl={drive.source_url} sourceName={drive.source_name} verified={verified} lastVerifiedAt={drive.last_verified_at} evidence={evidence} label="Drive date and venue evidence from the source page" />
                 </article>
               )
             })}
           </div>
         )}
+        {!loading && !error && !profileRequired && <OpportunityPagination page={pagination.page} limit={pagination.limit} total={pagination.total} loading={loading} onPageChange={(page) => load(submittedSearch, page)} />}
       </div>
     </main>
   )

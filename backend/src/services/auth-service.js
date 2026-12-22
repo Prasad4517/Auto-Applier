@@ -7,7 +7,8 @@ const { Op, Transaction } = require('sequelize');
 const { User, AuthToken, UserSession, sequelize } = require('../models');
 const authSettings = require('../config/auth-settings');
 const AppError = require('../errors/app-error');
-const { EmailDeliveryError, sendVerificationEmail, sendPasswordResetEmail } = require('./email-service');
+const emailService = require('./email-service');
+const { EmailDeliveryError } = emailService;
 
 const BCRYPT_ROUNDS = 12;
 const TOKEN_TYPES = Object.freeze({ verification: 'email_verification', reset: 'password_reset' });
@@ -47,18 +48,34 @@ function raiseEmailDeliveryError() {
   throw new AppError(503, 'EMAIL_UNAVAILABLE', 'Email delivery is temporarily unavailable. Try again shortly.');
 }
 
-async function sendVerification(user, rawToken, tokenHash) {
+function maskEmailAddress(value) {
+  const [localPart, domain] = String(value || '').split('@');
+  if (!localPart || !domain) return 'unknown';
+  return `${localPart[0]}***${localPart.length > 1 ? localPart.at(-1) : ''}@${domain}`;
+}
+
+async function sendVerification(user, rawToken) {
   try {
-    await sendVerificationEmail(user, rawToken, tokenHash);
+    const delivery = await emailService.sendVerificationEmail(user, rawToken);
+    const smtpResponse = typeof delivery?.smtpResponse === 'string'
+      ? delivery.smtpResponse.replace(/[\r\n\t]/g, ' ').slice(0, 200)
+      : 'not provided';
+    console.info('[mail] Verification email accepted by SMTP.', {
+      recipient: maskEmailAddress(user.email),
+      messageId: typeof delivery?.messageId === 'string' ? delivery.messageId.slice(0, 200) : 'not provided',
+      smtpResponse,
+      acceptedCount: Number.isSafeInteger(delivery?.acceptedCount) ? delivery.acceptedCount : 'not provided',
+      rejectedCount: Number.isSafeInteger(delivery?.rejectedCount) ? delivery.rejectedCount : 'not provided',
+    });
   } catch (error) {
     if (error instanceof EmailDeliveryError) raiseEmailDeliveryError();
     throw error;
   }
 }
 
-async function sendReset(user, rawToken, tokenHash) {
+async function sendReset(user, rawToken) {
   try {
-    await sendPasswordResetEmail(user, rawToken, tokenHash);
+    await emailService.sendPasswordResetEmail(user, rawToken);
   } catch (error) {
     if (error instanceof EmailDeliveryError) raiseEmailDeliveryError();
     throw error;
@@ -118,22 +135,39 @@ async function signup({ name, email, password }) {
     throw error;
   }
 
-  await sendVerification(user, rawToken, tokenHash);
-  return { message: 'Account created. Check your email for a verification link.' };
+  let verificationEmailStatus = 'accepted';
+  try {
+    await sendVerification(user, rawToken);
+  } catch (error) {
+    if (!(error instanceof AppError) || error.code !== 'EMAIL_UNAVAILABLE') throw error;
+    verificationEmailStatus = 'unavailable';
+  }
+
+  return {
+    accountCreated: true,
+    verificationEmailStatus,
+    message: verificationEmailStatus === 'accepted'
+      ? 'Account created. Check your email for a verification link.'
+      : 'Account created, but the verification email could not be sent. Try sending another link later.',
+  };
 }
 
 async function resendVerification({ email }) {
   const user = await User.findOne({ where: { email } });
+  let verificationEmailStatus = 'not_attempted';
   if (user && user.status === 'active' && !user.email_verified_at) {
     const token = await createEmailToken(user, TOKEN_TYPES.verification, authSettings.emailVerificationLifetimeMs);
     try {
-      await sendVerification(user, token.rawToken, token.tokenHash);
+      await sendVerification(user, token.rawToken);
+      verificationEmailStatus = 'accepted';
     } catch (error) {
       if (!(error instanceof AppError) || error.code !== 'EMAIL_UNAVAILABLE') throw error;
-      console.error('Verification email delivery is currently unavailable.');
+      verificationEmailStatus = 'unavailable';
     }
   }
-  return { message: GENERIC_EMAIL_RESPONSE };
+  const response = { message: GENERIC_EMAIL_RESPONSE };
+  if (authSettings.nodeEnvironment === 'development') response.verificationEmailStatus = verificationEmailStatus;
+  return response;
 }
 
 async function checkVerificationToken({ token }) {
@@ -281,10 +315,9 @@ async function forgotPassword({ email }) {
   if (user && user.email_verified_at) {
     const token = await createEmailToken(user, TOKEN_TYPES.reset, authSettings.passwordResetLifetimeMs);
     try {
-      await sendReset(user, token.rawToken, token.tokenHash);
+      await sendReset(user, token.rawToken);
     } catch (error) {
       if (!(error instanceof AppError) || error.code !== 'EMAIL_UNAVAILABLE') throw error;
-      console.error('Password reset email delivery is currently unavailable.');
     }
   }
   return { message: GENERIC_EMAIL_RESPONSE };

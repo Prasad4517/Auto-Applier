@@ -6,7 +6,7 @@ import { useAuth } from '../auth/useAuth'
 import ResumeProfileForm from '../components/ResumeProfileForm'
 import WorkspaceHeader from '../components/WorkspaceHeader'
 import WorkspaceSectionTabs from '../components/WorkspaceSectionTabs'
-import { cleanProfileForSave, profileFromExtraction } from '../utils/resume-profile'
+import { cleanProfileForSave, profileFromExtraction, withProfileItemKeys } from '../utils/resume-profile'
 import useUnsavedChangesWarning from '../hooks/useUnsavedChangesWarning'
 
 const MAX_UPLOAD_BYTES = 10 * 1024 * 1024
@@ -112,7 +112,7 @@ export default function ResumePage() {
         if (status.status === 'review_required' && loadedReviewId !== selectedId) {
           const result = await resumeApi.extractedData(selectedId)
           if (!active) return
-          const nextReviewProfile = profileFromExtraction(result.extractedData)
+          const nextReviewProfile = withProfileItemKeys(profileFromExtraction(result.extractedData))
           setExtracted(result.extractedData)
           setReviewProfile(nextReviewProfile)
           setReviewSnapshot(JSON.stringify(cleanProfileForSave(nextReviewProfile)))
@@ -314,7 +314,7 @@ export default function ResumePage() {
 
   function handleReviewTabKeyDown(event) {
     const currentIndex = REVIEW_TABS.indexOf(reviewTab)
-    let nextIndex = currentIndex
+    let nextIndex
     if (event.key === 'ArrowRight') nextIndex = (currentIndex + 1) % REVIEW_TABS.length
     else if (event.key === 'ArrowLeft') nextIndex = (currentIndex - 1 + REVIEW_TABS.length) % REVIEW_TABS.length
     else if (event.key === 'Home') nextIndex = 0

@@ -29,6 +29,7 @@ module.exports = (sequelize, DataTypes) => {
     country: { type: DataTypes.STRING(100), allowNull: true },
     source_name: { type: DataTypes.STRING(100), allowNull: false },
     source_job_id: { type: DataTypes.STRING(255), allowNull: true },
+    requisition_id: { type: DataTypes.STRING(255), allowNull: true },
     source_url: { type: DataTypes.STRING(1000), allowNull: true },
     source_urls: { type: DataTypes.JSON, allowNull: true },
     fingerprint: { type: DataTypes.CHAR(64), allowNull: true },
@@ -48,7 +49,21 @@ module.exports = (sequelize, DataTypes) => {
       defaultValue: 'pending_review',
     },
     field_evidence: { type: DataTypes.JSON, allowNull: true },
+    risk_status: {
+      type: DataTypes.ENUM('clear', 'review_required', 'blocked'),
+      allowNull: false,
+      defaultValue: 'review_required',
+    },
+    risk_flags: { type: DataTypes.JSON, allowNull: true, defaultValue: [] },
     posted_at: { type: DataTypes.DATE, allowNull: true },
+    posted_at_precision: {
+      type: DataTypes.ENUM('timestamp', 'day', 'unknown'),
+      allowNull: false,
+      defaultValue: 'unknown',
+    },
+    first_seen_at: { type: DataTypes.DATE, allowNull: true },
+    passing_years: { type: DataTypes.JSON, allowNull: true },
+    graduation_years_are_strict: { type: DataTypes.BOOLEAN, allowNull: false, defaultValue: false },
     application_deadline: { type: DataTypes.DATE, allowNull: true },
     last_seen_at: { type: DataTypes.DATE, allowNull: true },
     last_verified_at: { type: DataTypes.DATE, allowNull: true },
@@ -73,9 +88,12 @@ module.exports = (sequelize, DataTypes) => {
     ],
   });
 
-  Job.associate = ({ JobMatch, Application }) => {
+  Job.associate = ({ JobMatch, Application, JobObservation, JobDuplicateCandidate }) => {
     Job.hasMany(JobMatch, { as: 'jobMatches', foreignKey: 'job_id', onDelete: 'CASCADE', onUpdate: 'CASCADE' });
     Job.hasMany(Application, { as: 'applications', foreignKey: 'job_id', onDelete: 'RESTRICT', onUpdate: 'CASCADE' });
+    Job.hasMany(JobObservation, { as: 'observations', foreignKey: 'job_id', onDelete: 'CASCADE', onUpdate: 'CASCADE' });
+    Job.hasMany(JobDuplicateCandidate, { as: 'duplicateCandidatesA', foreignKey: 'job_a_id', onDelete: 'CASCADE', onUpdate: 'CASCADE' });
+    Job.hasMany(JobDuplicateCandidate, { as: 'duplicateCandidatesB', foreignKey: 'job_b_id', onDelete: 'CASCADE', onUpdate: 'CASCADE' });
   };
 
   return Job;

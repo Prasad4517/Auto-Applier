@@ -30,20 +30,32 @@ export const discoveryApi = {
     const response = await authApi.authenticatedRequest('/api/discovery/status')
     return response.data
   },
+  async discoverySources() {
+    const response = await authApi.authenticatedRequest('/api/discovery/sources')
+    return response.data
+  },
+  async createDiscoverySource(source) {
+    const response = await authApi.authenticatedRequest('/api/discovery/sources', { method: 'POST', body: source })
+    return response.data
+  },
+  async updateDiscoverySource(sourceId, source) {
+    const response = await authApi.authenticatedRequest(`/api/discovery/sources/${encodeURIComponent(sourceId)}`, { method: 'PUT', body: source })
+    return response.data
+  },
+  async duplicateCandidates() {
+    const response = await authApi.authenticatedRequest('/api/discovery/duplicate-candidates')
+    return response.data
+  },
+  async reviewDuplicateCandidate(candidateId, decision) {
+    const response = await authApi.authenticatedRequest(`/api/discovery/duplicate-candidates/${encodeURIComponent(candidateId)}`, { method: 'PATCH', body: { decision } })
+    return response.data
+  },
   async startDiscovery() {
     const response = await authApi.authenticatedRequest('/api/discovery/run', { method: 'POST' })
     return response.data
   },
-  async createApplicationDraft(jobId) {
-    const response = await authApi.authenticatedRequest(`/api/applications/jobs/${encodeURIComponent(jobId)}/draft`, { method: 'POST' })
-    return response.data
-  },
   async applications() {
     const response = await authApi.authenticatedRequest('/api/applications')
-    return response.data
-  },
-  async markApplicationSent(applicationId) {
-    const response = await authApi.authenticatedRequest(`/api/applications/${encodeURIComponent(applicationId)}/mark-sent`, { method: 'POST' })
     return response.data
   },
   async notifications() {

@@ -21,6 +21,23 @@ export function emptyProfile() {
   }
 }
 
+const PROFILE_ITEM_COLLECTIONS = ['skills', 'work_experience', 'education', 'projects', 'certifications']
+let profileItemKeySequence = 0
+
+function withProfileItemKey(item) {
+  if (!item || typeof item !== 'object' || item._ui_key) return item
+  profileItemKeySequence += 1
+  return { ...item, _ui_key: `profile-item-${profileItemKeySequence}` }
+}
+
+export function withProfileItemKeys(profile) {
+  const nextProfile = { ...profile }
+  for (const field of PROFILE_ITEM_COLLECTIONS) {
+    nextProfile[field] = Array.isArray(profile[field]) ? profile[field].map(withProfileItemKey) : []
+  }
+  return nextProfile
+}
+
 const valueOf = (field) => field?.value ?? null
 const valuesOf = (items) => (items || []).map((item) => item.value).filter(Boolean)
 const namesOf = (items) => (items || []).map((item) => item.name).filter(Boolean)
@@ -76,6 +93,11 @@ export function profileFromExtraction(extracted) {
 }
 
 const stringOrNull = (value) => value.trim() || null
+const withoutUiKey = (item) => {
+  const savedItem = { ...item }
+  delete savedItem._ui_key
+  return savedItem
+}
 
 export function cleanProfileForSave(profile) {
   return {
@@ -86,11 +108,11 @@ export function cleanProfileForSave(profile) {
     phone: stringOrNull(profile.phone || ''),
     current_location: stringOrNull(profile.current_location || ''),
     current_job_title: stringOrNull(profile.current_job_title || ''),
-    skills: profile.skills.filter((item) => item.name.trim()).map((item) => ({ ...item, name: item.name.trim() })),
-    work_experience: profile.work_experience.filter((item) => item.company || item.title || item.start_date || item.end_date || item.responsibilities.length || item.technologies.length),
-    education: profile.education.filter((item) => item.institution || item.degree || item.specialization || item.passing_year || item.grade),
-    projects: profile.projects.filter((item) => item.name || item.description || item.project_url || item.technologies.length),
-    certifications: profile.certifications.filter((item) => item.name || item.issuer || item.issue_date || item.expiration_date),
+    skills: profile.skills.filter((item) => item.name.trim()).map((item) => ({ ...withoutUiKey(item), name: item.name.trim() })),
+    work_experience: profile.work_experience.filter((item) => item.company || item.title || item.start_date || item.end_date || item.responsibilities.length || item.technologies.length).map(withoutUiKey),
+    education: profile.education.filter((item) => item.institution || item.degree || item.specialization || item.passing_year || item.grade).map(withoutUiKey),
+    projects: profile.projects.filter((item) => item.name || item.description || item.project_url || item.technologies.length).map(withoutUiKey),
+    certifications: profile.certifications.filter((item) => item.name || item.issuer || item.issue_date || item.expiration_date).map(withoutUiKey),
     preferred_roles: profile.preferred_roles.map((value) => value.trim()).filter(Boolean),
     preferred_locations: profile.preferred_locations.map((value) => value.trim()).filter(Boolean),
   }

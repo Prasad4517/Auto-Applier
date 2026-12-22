@@ -19,11 +19,15 @@ export default function SignUpPage() {
     setError('')
     setIsSubmitting(true)
     try {
-      await authApi.signup({ name, email, password })
-      navigate(`/check-email?email=${encodeURIComponent(email)}`, { state: { justCreated: true } })
+      const result = await authApi.signup({ name, email, password })
+      navigate(`/check-email?email=${encodeURIComponent(email)}`, {
+        state: { justCreated: true, verificationEmailStatus: result.verificationEmailStatus },
+      })
     } catch (requestError) {
       if (requestError instanceof ApiError && requestError.code === 'EMAIL_UNAVAILABLE') {
-        navigate(`/check-email?email=${encodeURIComponent(email)}`, { state: { justCreated: true } })
+        navigate(`/check-email?email=${encodeURIComponent(email)}`, {
+          state: { justCreated: true, verificationEmailStatus: 'unavailable' },
+        })
       } else {
         setError(requestError.message)
       }

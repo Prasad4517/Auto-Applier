@@ -44,6 +44,7 @@ if (!Number.isSafeInteger(trustProxyHops) || trustProxyHops < 0 || trustProxyHop
 }
 
 module.exports = {
+  nodeEnvironment,
   accessTokenSecret: configuredSecret || crypto.randomBytes(64).toString('base64url'),
   accessTokenLifetime: '15m',
   accessTokenIssuer: process.env.JWT_ISSUER || 'auto-applier-api',
@@ -54,8 +55,6 @@ module.exports = {
   frontendUrl: frontendUrl.replace(/\/$/, ''),
   allowedOrigins,
   trustProxyHops,
-  resendApiKey: process.env.RESEND_API_KEY || '',
-  emailFrom: process.env.EMAIL_FROM || '',
   refreshCookieName: 'auto_applier_refresh',
   refreshCookieOptions: {
     httpOnly: true,

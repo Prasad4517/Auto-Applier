@@ -54,8 +54,11 @@ export default function NotificationsPage() {
   }, [])
 
   useEffect(() => {
-    void load()
-    return () => { requestId.current += 1 }
+    const timer = window.setTimeout(() => { void load() }, 0)
+    return () => {
+      window.clearTimeout(timer)
+      requestId.current += 1
+    }
   }, [load])
 
   const visibleNotifications = useMemo(() => notifications.filter((item) => filter !== 'unread' || !item.is_read), [filter, notifications])

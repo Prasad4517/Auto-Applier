@@ -43,16 +43,18 @@ module.exports = (sequelize, DataTypes) => {
     createdAt: 'created_at',
     updatedAt: 'updated_at',
     indexes: [
+      { unique: true, name: 'applications_id_user_unique', fields: ['id', 'user_id'] },
       { unique: true, name: 'applications_user_job_unique', fields: ['user_id', 'job_id'] },
       { name: 'applications_user_status_created_idx', fields: ['user_id', 'status', 'created_at'] },
       { name: 'applications_job_status_idx', fields: ['job_id', 'status'] },
     ],
   });
 
-  Application.associate = ({ User, Job, Resume }) => {
+  Application.associate = ({ User, Job, Resume, ApplicationOutbox }) => {
     Application.belongsTo(User, { as: 'user', foreignKey: 'user_id', onDelete: 'CASCADE', onUpdate: 'CASCADE' });
     Application.belongsTo(Job, { as: 'job', foreignKey: 'job_id', onDelete: 'RESTRICT', onUpdate: 'CASCADE' });
     Application.belongsTo(Resume, { as: 'resume', foreignKey: 'resume_id', onDelete: 'RESTRICT', onUpdate: 'CASCADE' });
+    Application.hasMany(ApplicationOutbox, { as: 'outbox', foreignKey: 'application_id', onDelete: 'CASCADE', onUpdate: 'CASCADE' });
   };
 
   return Application;

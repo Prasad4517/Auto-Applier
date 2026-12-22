@@ -6,6 +6,7 @@ const app = require('./app');
 const { sequelize } = require('./models');
 const { startResumeWorker } = require('./modules/resume/resume-worker');
 const { startDiscoveryScheduler } = require('./modules/discovery/discovery-scheduler');
+const { startApplicationWorker } = require('./modules/applications/application-worker');
 const { waitForManualDiscoveryRun } = require('./modules/discovery/discovery-controller');
 const port = Number(process.env.PORT || 5000);
 
@@ -60,10 +61,16 @@ async function verifyDiscoverySchema() {
   const driveColumns = await queryInterface.describeTable('walkin_drives');
   const dailyUsageColumns = await queryInterface.describeTable('discovery_daily_usage');
   const runColumns = await queryInterface.describeTable('discovery_runs');
+  const sourceColumns = await queryInterface.describeTable('discovery_sources');
+  const checkpointColumns = await queryInterface.describeTable('discovery_source_checkpoints');
+  const observationColumns = await queryInterface.describeTable('job_observations');
+  const duplicateColumns = await queryInterface.describeTable('job_duplicate_candidates');
   const requiredJobColumns = [
     'required_skills', 'preferred_skills', 'hr_email', 'email_application_evidence', 'application_method',
     'application_url', 'verification_status', 'field_evidence', 'source_urls', 'fingerprint',
     'salary_text', 'joining_preference', 'experience_min_is_strict', 'experience_max_is_strict', 'last_seen_at', 'last_verified_at',
+    'posted_at_precision', 'first_seen_at', 'passing_years', 'graduation_years_are_strict',
+    'risk_status', 'risk_flags', 'requisition_id',
   ];
   const requiredDriveColumns = [
     'company_name', 'job_title', 'drive_date', 'venue_address', 'required_skills', 'passing_years',
@@ -77,6 +84,55 @@ async function verifyDiscoverySchema() {
     ...['draft_subject', 'draft_body', 'drafted_at', 'user_approved_at'].filter((column) => !applicationColumns[column]).map((column) => `applications.${column}`),
     ...['usage_date', 'requests_used'].filter((column) => !dailyUsageColumns[column]).map((column) => `discovery_daily_usage.${column}`),
     ...['status', 'api_requests', 'started_at', 'finished_at'].filter((column) => !runColumns[column]).map((column) => `discovery_runs.${column}`),
+    ...['source_type', 'source_key', 'company_name', 'board_identifier', 'permission_status', 'permission_reference', 'enabled', 'scan_interval_minutes', 'last_scanned_at', 'last_error_code']
+      .filter((column) => !sourceColumns[column]).map((column) => `discovery_sources.${column}`),
+    ...['source_id', 'cursor', 'last_success_at', 'next_run_at', 'failure_count', 'last_error_code']
+      .filter((column) => !checkpointColumns[column]).map((column) => `discovery_source_checkpoints.${column}`),
+    ...['job_id', 'source_id', 'source_job_id', 'source_url', 'first_seen_at', 'last_seen_at', 'source_posted_at', 'posted_at_precision', 'content_hash']
+      .filter((column) => !observationColumns[column]).map((column) => `job_observations.${column}`),
+    ...['job_a_id', 'job_b_id', 'similarity_score', 'reason', 'status', 'reviewed_by', 'reviewed_at']
+      .filter((column) => !duplicateColumns[column]).map((column) => `job_duplicate_candidates.${column}`),
+  ];
+  return missing;
+}
+
+async function verifyMailboxSchema() {
+  const queryInterface = sequelize.getQueryInterface();
+  const connectionColumns = await queryInterface.describeTable('gmail_connections');
+  const consentColumns = await queryInterface.describeTable('automatic_send_consents');
+  const attemptColumns = await queryInterface.describeTable('google_oauth_attempts');
+  const required = [
+    ...['user_id', 'google_subject', 'email', 'scopes', 'token_ciphertext', 'token_iv', 'token_auth_tag', 'token_key_id', 'token_expires_at', 'state', 'connected_at', 'revoked_at']
+      .filter((column) => !connectionColumns[column]).map((column) => `gmail_connections.${column}`),
+    ...['user_id', 'policy_version', 'state', 'accepted_at', 'paused_at', 'withdrawn_at']
+      .filter((column) => !consentColumns[column]).map((column) => `automatic_send_consents.${column}`),
+    ...['user_id', 'state_hash', 'verifier_ciphertext', 'verifier_iv', 'verifier_auth_tag', 'verifier_key_id', 'expires_at']
+      .filter((column) => !attemptColumns[column]).map((column) => `google_oauth_attempts.${column}`),
+  ];
+  return required;
+}
+
+async function verifyApplicationSchema() {
+  const queryInterface = sequelize.getQueryInterface();
+  const consentColumns = await queryInterface.describeTable('automatic_send_consents');
+  const outboxColumns = await queryInterface.describeTable('application_outbox');
+  const outboxIndexes = await queryInterface.showIndex('application_outbox');
+  const applicationIndexes = await queryInterface.showIndex('applications');
+  const consentConstraints = await queryInterface.showConstraint('automatic_send_consents');
+  const outboxConstraints = await queryInterface.showConstraint('application_outbox');
+  const applicationIndexNames = new Set(applicationIndexes.map((index) => index.name));
+  const consentConstraintNames = new Set(consentConstraints.map((constraint) => constraint.constraintName));
+  const outboxConstraintNames = new Set(outboxConstraints.map((constraint) => constraint.constraintName));
+  const missing = [
+    ...['selected_resume_id'].filter((column) => !consentColumns[column]).map((column) => `automatic_send_consents.${column}`),
+    ...['user_id', 'application_id', 'resume_id', 'revision', 'state', 'snapshot_ciphertext', 'snapshot_iv', 'snapshot_auth_tag', 'snapshot_key_id', 'resume_sha256', 'reserved_at', 'attempt_count', 'next_attempt_at', 'lease_token', 'lease_expires_at', 'provider_message_id', 'last_error_code', 'sent_at']
+      .filter((column) => !outboxColumns[column]).map((column) => `application_outbox.${column}`),
+    ...['applications_id_user_unique'].filter((name) => !applicationIndexNames.has(name)).map((name) => `applications index ${name}`),
+    ...['application_outbox_revision_unique', 'application_outbox_state_due_idx', 'application_outbox_user_reserved_idx']
+      .filter((name) => !outboxIndexes.some((index) => index.name === name)).map((name) => `application_outbox index ${name}`),
+    ...['automatic_send_consent_resume_owner_fk'].filter((name) => !consentConstraintNames.has(name)).map((name) => `automatic_send_consents constraint ${name}`),
+    ...['application_outbox_application_owner_fk', 'application_outbox_resume_owner_fk']
+      .filter((name) => !outboxConstraintNames.has(name)).map((name) => `application_outbox constraint ${name}`),
   ];
   return missing;
 }
@@ -110,13 +166,43 @@ async function start() {
   try {
     const missingDiscoverySchema = await verifyDiscoverySchema();
     if (missingDiscoverySchema.length > 0) {
-      console.error(`Database discovery schema is incomplete. Apply the opportunity discovery migration first: ${missingDiscoverySchema.join(', ')}.`);
+      console.error(`Database discovery schema is incomplete. Apply all opportunity, multi-source discovery, and freshness/risk migrations first: ${missingDiscoverySchema.join(', ')}.`);
       await sequelize.close().catch(() => {});
       process.exitCode = 1;
       return null;
     }
   } catch {
-    console.error('Database discovery schema is unavailable. Apply the opportunity discovery migration after the core and resume migrations.');
+    console.error('Database discovery schema is unavailable. Apply the opportunity and multi-source discovery migrations after the core and resume migrations.');
+    await sequelize.close().catch(() => {});
+    process.exitCode = 1;
+    return null;
+  }
+
+  try {
+    const missingMailboxSchema = await verifyMailboxSchema();
+    if (missingMailboxSchema.length > 0) {
+      console.error(`Database Gmail connection schema is incomplete. Apply the Gmail OAuth and consent migration first: ${missingMailboxSchema.join(', ')}.`);
+      await sequelize.close().catch(() => {});
+      process.exitCode = 1;
+      return null;
+    }
+  } catch {
+    console.error('Database Gmail connection schema is unavailable. Apply the Gmail OAuth and consent migration after the core migrations.');
+    await sequelize.close().catch(() => {});
+    process.exitCode = 1;
+    return null;
+  }
+
+  try {
+    const missingApplicationSchema = await verifyApplicationSchema();
+    if (missingApplicationSchema.length > 0) {
+      console.error(`Database application outbox schema is incomplete. Apply the personalized application migration first: ${missingApplicationSchema.join(', ')}.`);
+      await sequelize.close().catch(() => {});
+      process.exitCode = 1;
+      return null;
+    }
+  } catch {
+    console.error('Database application outbox schema is unavailable. Apply the personalized application migration after the Gmail consent migration.');
     await sequelize.close().catch(() => {});
     process.exitCode = 1;
     return null;
@@ -124,6 +210,7 @@ async function start() {
 
   const stopResumeWorker = startResumeWorker();
   const stopDiscoveryScheduler = startDiscoveryScheduler();
+  const stopApplicationWorker = startApplicationWorker();
   const server = app.listen(port, () => {
     console.info(`Auto-Applier API listening on port ${port}.`);
   });
@@ -143,6 +230,7 @@ async function start() {
       try {
         await stopResumeWorker();
         await stopDiscoveryScheduler();
+        await stopApplicationWorker();
         await waitForManualDiscoveryRun();
         await sequelize.close();
       } catch (closeError) {

@@ -27,6 +27,21 @@ export default function OpportunityFilters({ mode = 'jobs', values, onChange, lo
       { value: 'early', label: '1 to 3 years' },
       { value: 'mid', label: '3 to 5 years' },
       { value: 'senior', label: '5+ years' },
+    ] }, { key: 'application', label: 'Application route', options: [
+      { value: 'all', label: 'Email and career portals' },
+      { value: 'email', label: 'Email to HR' },
+      { value: 'website', label: 'Career portal' },
+    ] }, { key: 'freshness', label: 'Post age', options: [
+      { value: 'all', label: 'Any post age' },
+      { value: 'fresh', label: 'Fresh · within 48 hours' },
+      { value: 'recent', label: 'Recent · within 7 days' },
+      { value: 'old', label: 'Older than 7 days' },
+      { value: 'unknown', label: 'Date unknown' },
+    ] }, { key: 'risk', label: 'Risk review', options: [
+      { value: 'all', label: 'All risk statuses' },
+      { value: 'clear', label: 'No flagged signals' },
+      { value: 'review_required', label: 'Needs review' },
+      { value: 'blocked', label: 'Blocked by risk signal' },
     ] }] : [{ key: 'verification', label: 'Source check', options: [
       { value: 'all', label: 'All source statuses' },
       { value: 'verified', label: 'Verified only' },

@@ -1,5 +1,5 @@
 import { ChevronDown, ChevronUp, Plus, Trash2 } from 'lucide-react'
-import { useRef } from 'react'
+import { withProfileItemKeys } from '../utils/resume-profile'
 
 function Field({ label, value, onChange, placeholder, type = 'text', ...props }) {
   return (
@@ -41,18 +41,10 @@ function ReorderButtons({ onMoveUp, onMoveDown, first, last, label }) {
 }
 
 export default function ResumeProfileForm({ profile, onChange, onSubmit, submitting, disabled = false, submitLabel, error, success, extraActions, readOnlyExperience = false, stickyActions = false, hasUnsavedChanges = true }) {
-  const itemIds = useRef(new WeakMap())
-  const nextItemId = useRef(0)
-  const getItemId = (item) => {
-    if (!itemIds.current.has(item)) itemIds.current.set(item, `profile-item-${++nextItemId.current}`)
-    return itemIds.current.get(item)
-  }
-  const set = (field, value) => onChange({ ...profile, [field]: value })
+  const set = (field, value) => onChange(withProfileItemKeys({ ...profile, [field]: value }))
   const setItem = (field, index, patch) => {
     const currentItem = profile[field][index]
-    const currentId = getItemId(currentItem)
     const updatedItem = { ...currentItem, ...patch }
-    itemIds.current.set(updatedItem, currentId)
     set(field, profile[field].map((item, itemIndex) => itemIndex === index ? updatedItem : item))
   }
   const removeItem = (field, index) => set(field, profile[field].filter((_, itemIndex) => itemIndex !== index))
@@ -95,7 +87,7 @@ export default function ResumeProfileForm({ profile, onChange, onSubmit, submitt
         {profile.skills.length === 0 && <p className="empty-collection">No skills added. Add the skills you want matching to use.</p>}
         <div className="profile-item-list">
           {profile.skills.map((skill, index) => (
-            <div className="profile-item-card profile-item-card--skill" key={getItemId(skill)}>
+            <div className="profile-item-card profile-item-card--skill" key={skill._ui_key || `skill-${index}`}>
               <Field label="Skill" value={skill.name} onChange={(value) => setItem('skills', index, { name: value })} />
               <label className="profile-field"><span>Category</span><select value={skill.category || 'other'} onChange={(event) => setItem('skills', index, { category: event.target.value })}><option value="programming_language">Programming language</option><option value="framework">Framework</option><option value="database">Database</option><option value="cloud">Cloud</option><option value="tool">Tool</option><option value="other">Other</option></select></label>
               <RemoveButton label="Remove skill" onClick={() => removeItem('skills', index)} />
@@ -109,7 +101,7 @@ export default function ResumeProfileForm({ profile, onChange, onSubmit, submitt
         {profile.work_experience.length === 0 && <p className="empty-collection">No work experience added. Projects and education do not count as employment.</p>}
         <div className="profile-item-list">
           {profile.work_experience.map((work, index) => (
-            <details className="profile-item-disclosure" key={getItemId(work)}>
+            <details className="profile-item-disclosure" key={work._ui_key || `work-${index}`}>
               <summary><span><strong>{work.title || `Position ${index + 1}`}</strong><small>{work.company || 'Company not listed'} / {[work.start_date, work.is_current ? 'Present' : work.end_date].filter(Boolean).join(' to ') || 'Dates not listed'}</small></span><ChevronDown size={16} /></summary>
               <div className="profile-item-card">
               <div className="profile-item-card-heading"><strong>Position {index + 1}</strong><span className="profile-item-actions"><ReorderButtons label={`position ${index + 1}`} first={index === 0} last={index === profile.work_experience.length - 1} onMoveUp={() => moveItem('work_experience', index, -1)} onMoveDown={() => moveItem('work_experience', index, 1)} /><RemoveButton label={`Remove position ${index + 1}`} onClick={() => removeItem('work_experience', index)} /></span></div>
@@ -134,7 +126,7 @@ export default function ResumeProfileForm({ profile, onChange, onSubmit, submitt
         {profile.education.length === 0 && <p className="empty-collection">No education details added.</p>}
         <div className="profile-item-list">
           {profile.education.map((item, index) => (
-            <details className="profile-item-disclosure" key={getItemId(item)}>
+            <details className="profile-item-disclosure" key={item._ui_key || `education-${index}`}>
               <summary><span><strong>{item.degree || `Education ${index + 1}`}</strong><small>{item.institution || 'Institution not listed'}{item.passing_year ? ` / ${item.passing_year}` : ''}</small></span><ChevronDown size={16} /></summary>
               <div className="profile-item-card">
               <div className="profile-item-card-heading"><strong>Education {index + 1}</strong><span className="profile-item-actions"><ReorderButtons label={`education ${index + 1}`} first={index === 0} last={index === profile.education.length - 1} onMoveUp={() => moveItem('education', index, -1)} onMoveDown={() => moveItem('education', index, 1)} /><RemoveButton label={`Remove education ${index + 1}`} onClick={() => removeItem('education', index)} /></span></div>
@@ -156,7 +148,7 @@ export default function ResumeProfileForm({ profile, onChange, onSubmit, submitt
         {profile.projects.length === 0 && <p className="empty-collection">No projects added.</p>}
         <div className="profile-item-list">
           {profile.projects.map((item, index) => (
-            <div className="profile-item-card" key={getItemId(item)}>
+            <div className="profile-item-card" key={item._ui_key || `project-${index}`}>
               <div className="profile-item-card-heading"><strong>Project {index + 1}</strong><RemoveButton label={`Remove project ${index + 1}`} onClick={() => removeItem('projects', index)} /></div>
               <div className="profile-form-grid">
                 <Field label="Name" value={item.name} onChange={(value) => setItem('projects', index, { name: value })} />
@@ -174,7 +166,7 @@ export default function ResumeProfileForm({ profile, onChange, onSubmit, submitt
         {profile.certifications.length === 0 && <p className="empty-collection">No certifications added.</p>}
         <div className="profile-item-list">
           {profile.certifications.map((item, index) => (
-            <div className="profile-item-card" key={getItemId(item)}>
+            <div className="profile-item-card" key={item._ui_key || `certification-${index}`}>
               <div className="profile-item-card-heading"><strong>Certification {index + 1}</strong><RemoveButton label={`Remove certification ${index + 1}`} onClick={() => removeItem('certifications', index)} /></div>
               <div className="profile-form-grid">
                 <Field label="Name" value={item.name} onChange={(value) => setItem('certifications', index, { name: value })} />

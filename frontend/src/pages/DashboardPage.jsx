@@ -7,9 +7,9 @@ import WorkspaceHeader from '../components/WorkspaceHeader'
 import { resumeApi } from '../api/resume-api'
 
 const SHORTCUTS = [
-  { to: '/jobs', label: 'Matched jobs', detail: 'Email application roles', icon: Search },
+  { to: '/jobs', label: 'Matched jobs', detail: 'Email and career portal roles', icon: Search },
   { to: '/walk-in-drives', label: 'Walk-in drives', detail: 'Interviews and off-campus', icon: CalendarDays },
-  { to: '/applications', label: 'Applications', detail: 'Drafts and sent emails', icon: Mail },
+  { to: '/applications', label: 'Applications', detail: 'Recorded application history', icon: Mail },
   { to: '/notifications', label: 'Notifications', detail: 'Recent opportunity alerts', icon: Bell },
   { to: '/profile', label: 'Candidate profile', detail: 'Skills and preferences', icon: UserRound },
   { to: '/settings', label: 'Settings', detail: 'Alerts and discovery', icon: Settings },
@@ -50,7 +50,7 @@ function nextAction(snapshot) {
     return {
       eyebrow: 'YOUR NEXT MOVE',
       title: 'Explore opportunities that fit your profile.',
-      description: 'Review source-checked email jobs and upcoming walk-in drives before deciding what to pursue.',
+      description: 'Review source-checked jobs and upcoming walk-in drives before deciding what to pursue.',
       label: 'Explore matched jobs',
       to: '/jobs',
       icon: Search,

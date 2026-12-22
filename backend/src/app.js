@@ -10,7 +10,9 @@ const healthRouter = require('./routes/health');
 const resumeRouter = require('./modules/resume/resume-routes');
 const profileRouter = require('./modules/profile/profile-routes');
 const discoveryRouter = require('./modules/discovery/discovery-routes');
-const { applicationsRouter, jobsRouter, notificationsRouter, preferencesRouter, walkinRouter } = require('./modules/discovery/opportunity-routes');
+const mailboxRouter = require('./modules/mailbox/mailbox-routes');
+const applicationsRouter = require('./modules/applications/application-routes');
+const { jobsRouter, notificationsRouter, preferencesRouter, walkinRouter } = require('./modules/discovery/opportunity-routes');
 
 const app = express();
 
@@ -49,6 +51,11 @@ app.use('/api/discovery', (request, response, next) => {
   response.set('Cache-Control', 'no-store');
   return next();
 }, discoveryRouter);
+app.use('/api/email', (request, response, next) => {
+  response.set('Cache-Control', 'private, no-store');
+  response.set('Pragma', 'no-cache');
+  return next();
+}, mailboxRouter);
 app.use('/api/jobs', (request, response, next) => {
   response.set('Cache-Control', 'private, no-store');
   return next();

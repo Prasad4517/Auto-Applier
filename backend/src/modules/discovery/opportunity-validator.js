@@ -1,6 +1,7 @@
 'use strict';
 
 const settings = require('../../config/discovery-settings');
+const { assessJobRisk } = require('./risk-assessment');
 
 const EMAIL_PATTERN = /^[a-z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/i;
 const APPLICATION_INTENT = /(?:send|share|email|mail|forward|submit|apply|reach\s+out).{0,100}(?:resume|cv|profile|application|candidature|mailbox)|(?:resume|cv|profile|application).{0,100}(?:send|share|email|mail|forward|submit|apply|reach\s+out)/i;
@@ -153,6 +154,7 @@ function validateExtraction(extraction, pageText, canonicalUrl, sourceName) {
       hrEmail: extraction.hrEmail,
       deadline: extraction.deadline,
     }, pageText);
+    const risk = assessJobRisk({ description: pageText, hrEmail: email, sourceUrl, sourceType: 'brave' });
     return {
       type: 'email_job',
       title,
@@ -181,11 +183,14 @@ function validateExtraction(extraction, pageText, canonicalUrl, sourceName) {
       applicationUrl: safeHttpsUrl(supportedValue(pageText, extraction.applicationUrl))?.slice(0, 1000) || null,
       applicationDeadline: deadline,
       postedAt: postedAt ? new Date(`${postedAt}T00:00:00.000Z`) : null,
+      postedAtPrecision: postedAt ? 'day' : 'unknown',
       joiningPreference: supportedValue(pageText, extraction.joiningPreference)?.slice(0, 100) || null,
       sourceName,
       sourceUrl,
       sourceUrls: [sourceUrl],
       verificationStatus: 'verified_from_source',
+      riskStatus: risk.risk_status,
+      riskFlags: risk.risk_flags,
       jobStatus: expired ? 'expired' : 'active',
       fieldEvidence: fieldEvidenceRecord,
       fingerprintFields: [companyName, title, city || '', email, deadline || ''].map((part) => String(part).toLowerCase().trim()),

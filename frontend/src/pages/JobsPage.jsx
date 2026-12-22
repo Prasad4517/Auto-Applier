@@ -1,14 +1,15 @@
-import { ArrowRight, BriefcaseBusiness, ChevronDown, Download, FileText, LoaderCircle, Mail, Search } from 'lucide-react'
+import { ArrowRight, BriefcaseBusiness, ChevronDown, ExternalLink, FileText, LoaderCircle, Mail, Search } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { discoveryApi } from '../api/discovery-api'
-import { resumeApi } from '../api/resume-api'
 import { useAuth } from '../auth/useAuth'
 import OpportunityFilters from '../components/OpportunityFilters'
+import OpportunityPagination from '../components/OpportunityPagination'
 import OpportunitySourceFooter from '../components/OpportunitySourceFooter'
+import SourceEvidenceDetails from '../components/SourceEvidenceDetails'
 import WorkspaceHeader from '../components/WorkspaceHeader'
 import WorkspaceSectionTabs from '../components/WorkspaceSectionTabs'
-import { formatShortDate, listText, locationLabel, matchLabel, sourceLabel } from '../utils/opportunity-display'
+import { formatShortDate, listText, locationLabel, matchLabel, safeHttpUrl, sourceLabel } from '../utils/opportunity-display'
 
 function formatExperience(minimum, maximum) {
   const hasMinimum = Number.isInteger(minimum)
@@ -28,6 +29,21 @@ function scoreMatchesFilter(score, filter) {
   return true
 }
 
+function matchDimensionLabel(dimension) {
+  return ({ skills: 'Skills', experience: 'Experience', role: 'Role', location: 'Location', education: 'Education', passing_year: 'Passing year' })[dimension] || dimension.replaceAll('_', ' ')
+}
+
+function matchStatusLabel(status) {
+  return ({ matched: 'matched', partial: 'partial', mismatch: 'mismatch', unknown: 'unknown' })[status] || status
+}
+
+function eligibilityLabel(match) {
+  if (match?.eligibility_status === 'ineligible') return 'Strict criteria not met'
+  if (match?.eligibility_status === 'unknown') return 'Not enough profile data'
+  if (match?.eligibility_status === 'partially_eligible') return 'Partial match'
+  return matchLabel(match?.match_score)
+}
+
 function experienceMatchesFilter(job, filter) {
   if (filter === 'all') return true
   const ranges = { entry: [0, 12], early: [12, 36], mid: [36, 60], senior: [60, Number.POSITIVE_INFINITY] }
@@ -41,11 +57,6 @@ function experienceMatchesFilter(job, filter) {
   return minimum <= range[1] && maximum >= range[0]
 }
 
-function mailtoLink(application, recipient) {
-  const params = new URLSearchParams({ subject: application.draft_subject || '', body: application.draft_body || '' })
-  return `mailto:${recipient}?${params.toString()}`
-}
-
 function timestamp(value) {
   const parsed = value ? new Date(value).getTime() : 0
   return Number.isFinite(parsed) ? parsed : 0
@@ -54,26 +65,23 @@ function timestamp(value) {
 export default function JobsPage() {
   const { user, signOut } = useAuth()
   const requestId = useRef(0)
+  const requestedPage = useRef(1)
   const [result, setResult] = useState(null)
   const [search, setSearch] = useState('')
   const [submittedSearch, setSubmittedSearch] = useState('')
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
-  const [draft, setDraft] = useState(null)
-  const [draftJob, setDraftJob] = useState(null)
-  const [draftBusy, setDraftBusy] = useState(false)
-  const [markingSent, setMarkingSent] = useState(false)
-  const [downloadBusy, setDownloadBusy] = useState(false)
   const [signOutError, setSignOutError] = useState('')
-  const [filters, setFilters] = useState({ match: 'all', experience: 'all', location: 'all', source: 'all', sort: 'best' })
+  const [filters, setFilters] = useState({ match: 'all', experience: 'all', application: 'all', freshness: 'all', risk: 'all', location: 'all', source: 'all', sort: 'best' })
 
-  const load = useCallback(async (query = '') => {
+  const load = useCallback(async (query = '', page = 1) => {
     const currentRequest = ++requestId.current
+    requestedPage.current = page
     setLoading(true)
     setError('')
     setResult(null)
     try {
-      const nextResult = await discoveryApi.jobs({ q: query, page: 1, limit: 20 })
+      const nextResult = await discoveryApi.jobs({ q: query, applicationMethod: 'all', page, limit: 20 })
       if (currentRequest === requestId.current) setResult(nextResult)
     } catch (requestError) {
       if (currentRequest === requestId.current) setError(requestError.message || 'Could not load matched jobs.')
@@ -83,8 +91,11 @@ export default function JobsPage() {
   }, [])
 
   useEffect(() => {
-    void load('')
-    return () => { requestId.current += 1 }
+    const timer = window.setTimeout(() => { void load('') }, 0)
+    return () => {
+      window.clearTimeout(timer)
+      requestId.current += 1
+    }
   }, [load])
 
   const jobs = useMemo(() => Array.isArray(result?.jobs) ? result.jobs : [], [result])
@@ -94,6 +105,9 @@ export default function JobsPage() {
     const filtered = jobs.filter((job) => {
       if (filters.match !== 'all' && !scoreMatchesFilter(job.match?.match_score, filters.match)) return false
       if (!experienceMatchesFilter(job, filters.experience)) return false
+      if (filters.application !== 'all' && job.application_method !== filters.application) return false
+      if (filters.freshness !== 'all' && job.freshness?.status !== filters.freshness) return false
+      if (filters.risk !== 'all' && job.risk_status !== filters.risk) return false
       if (filters.location !== 'all' && locationLabel(job) !== filters.location) return false
       if (filters.source !== 'all' && sourceLabel(job.source_url, job.source_name) !== filters.source) return false
       return true
@@ -108,64 +122,15 @@ export default function JobsPage() {
   }
 
   function resetFilters() {
-    setFilters({ match: 'all', experience: 'all', location: 'all', source: 'all', sort: 'best' })
+    setFilters({ match: 'all', experience: 'all', application: 'all', freshness: 'all', risk: 'all', location: 'all', source: 'all', sort: 'best' })
   }
 
   async function handleSearch(event) {
     event.preventDefault()
     const query = search.trim()
     setSubmittedSearch(query)
-    setFilters({ match: 'all', experience: 'all', location: 'all', source: 'all', sort: 'best' })
-    await load(query)
-  }
-
-  async function prepareDraft(job) {
-    setDraftBusy(true)
-    setError('')
-    try {
-      setDraft(await discoveryApi.createApplicationDraft(job.id))
-      setDraftJob(job)
-    } catch (requestError) {
-      setError(requestError.message)
-    } finally {
-      setDraftBusy(false)
-    }
-  }
-
-  async function downloadResume() {
-    if (!draft?.resume_id) return
-    setDownloadBusy(true)
-    try {
-      const blob = await resumeApi.download(draft.resume_id)
-      const url = URL.createObjectURL(blob)
-      const anchor = document.createElement('a')
-      anchor.href = url
-      anchor.download = 'Auto-Applier-resume'
-      document.body.append(anchor)
-      anchor.click()
-      anchor.remove()
-      window.setTimeout(() => URL.revokeObjectURL(url), 1000)
-    } catch (requestError) {
-      setError(requestError.message)
-    } finally {
-      setDownloadBusy(false)
-    }
-  }
-
-  async function markSent() {
-    if (!draft?.id || markingSent) return
-    setMarkingSent(true)
-    try {
-      await discoveryApi.markApplicationSent(draft.id)
-      setDraft(null)
-      setDraftJob(null)
-      setError('')
-      await load(submittedSearch)
-    } catch (requestError) {
-      setError(requestError.message)
-    } finally {
-      setMarkingSent(false)
-    }
+    setFilters({ match: 'all', experience: 'all', application: 'all', freshness: 'all', risk: 'all', location: 'all', source: 'all', sort: 'best' })
+    await load(query, 1)
   }
 
   async function handleSignOut() {
@@ -177,10 +142,10 @@ export default function JobsPage() {
       <WorkspaceHeader active="/jobs" user={user} signOut={handleSignOut} signOutError={signOutError} />
       <div id="workspace-content" className="workspace-content opportunity-page" tabIndex="-1">
         <div className="workspace-title-row">
-          <div><span className="eyebrow eyebrow--green"><BriefcaseBusiness size={14} /> EMAIL APPLICATION JOBS</span><h1>Jobs matched to your profile</h1><p>Only source pages that explicitly connect a recruiter email to applications appear here.</p></div>
+          <div><span className="eyebrow eyebrow--green"><BriefcaseBusiness size={14} /> DISCOVERED JOBS</span><h1>Jobs matched to your profile</h1><p>Review jobs with an explicit HR email or continue to the employer’s career portal.</p></div>
           <Link className="secondary-button" to="/profile">Update matching profile <ArrowRight size={15} /></Link>
         </div>
-        <WorkspaceSectionTabs label="Opportunity type" active="/jobs" items={[{ to: '/jobs', label: 'Email application jobs' }, { to: '/walk-in-drives', label: 'Walk-in drives' }]} />
+        <WorkspaceSectionTabs label="Opportunity type" active="/jobs" items={[{ to: '/jobs', label: 'Job opportunities' }, { to: '/walk-in-drives', label: 'Walk-in drives' }]} />
 
         <form className="opportunity-search" onSubmit={handleSearch} role="search">
           <Search size={17} aria-hidden="true" />
@@ -188,56 +153,59 @@ export default function JobsPage() {
           <button className="secondary-button" type="submit" disabled={loading}>{loading ? <LoaderCircle size={15} className="spin" /> : null}Search</button>
         </form>
 
-        {error && jobs.length > 0 && <div className="inline-message inline-message--error" role="alert"><span>{error}</span><button className="inline-retry" type="button" onClick={() => load(submittedSearch)}>Retry search</button></div>}
         {!loading && jobs.length > 0 && <OpportunityFilters mode="jobs" values={filters} onChange={updateFilter} onReset={resetFilters} resultsCount={filteredJobs.length} locations={filterLocations} sources={filterSources} />}
-
-        {draft && draftJob && (
-          <section className="application-draft-card" aria-label="Application email draft">
-            <div className="draft-heading"><span className="opportunity-icon"><Mail size={18} /></span><div><span className="eyebrow eyebrow--green">REVIEW BEFORE SENDING</span><h2>Email draft for {draftJob.title}</h2></div></div>
-            <p><strong>To:</strong> {draftJob.hr_email}</p>
-            <p><strong>Subject:</strong> {draft.draft_subject}</p>
-            <pre className="application-draft-body">{draft.draft_body}</pre>
-            <div className="draft-actions">
-              <a className="primary-button" href={mailtoLink(draft, draftJob.hr_email)}><Mail size={15} /> Open in email app</a>
-              <button className="secondary-button" type="button" onClick={downloadResume} disabled={downloadBusy}>{downloadBusy ? <LoaderCircle size={15} className="spin" /> : <Download size={15} />} Download resume to attach</button>
-              <button className="text-button" type="button" onClick={markSent} disabled={markingSent}>{markingSent ? 'Saving...' : 'I sent this email'}</button>
-              <button className="text-button" type="button" onClick={() => { setDraft(null); setDraftJob(null) }} disabled={markingSent}>Close draft</button>
-            </div>
-            <p className="opportunity-note">Auto-Applier does not send or verify delivery of this email. Check the source, attach your resume, and mark it sent only after your email app confirms the action.</p>
-            <OpportunitySourceFooter sourceUrl={draftJob.source_url} sourceName={draftJob.source_name} verified={draftJob.verification_status === 'verified_from_source'} lastVerifiedAt={draftJob.last_verified_at} evidence={draftJob.email_application_evidence} label="HR application email instruction found in source text" />
-          </section>
-        )}
 
         {loading ? (
           <div className="opportunity-skeleton-list" aria-label="Loading matched jobs" aria-busy="true"><span /><span /><span /></div>
         ) : error && jobs.length === 0 ? (
-          <div className="opportunity-empty"><BriefcaseBusiness size={24} /><h2>Jobs could not be loaded</h2><p>Retry the search to check for current matching opportunities.</p><button className="secondary-button" type="button" onClick={() => load(submittedSearch)}>Retry search</button></div>
+          <div className="opportunity-empty"><BriefcaseBusiness size={24} /><h2>Jobs could not be loaded</h2><p>Retry the search to check for current matching opportunities.</p><button className="secondary-button" type="button" onClick={() => load(submittedSearch, requestedPage.current)}>Retry search</button></div>
         ) : result?.profileRequired ? (
           <div className="opportunity-empty"><FileText size={24} /><h2>Confirm your candidate profile first</h2><p>Job matching uses confirmed skills, work history, experience and preferred locations.</p><Link className="primary-button" to="/resume">Review your resume <ArrowRight size={15} /></Link></div>
         ) : jobs.length === 0 ? (
-          <div className="opportunity-empty"><BriefcaseBusiness size={24} /><h2>No matching email jobs yet</h2><p>Discovery adds jobs as it finds source pages with a clearly stated HR application email.</p><Link className="secondary-button" to="/walk-in-drives">Browse walk-in drives <ArrowRight size={15} /></Link></div>
+          result?.total > 0 ? <div className="opportunity-empty"><Search size={24} /><h2>No qualifying jobs on this page</h2><p>These source records did not meet your current profile match threshold. Check another result page or update your profile.</p><Link className="secondary-button" to="/profile">Review matching profile <ArrowRight size={15} /></Link></div> : <div className="opportunity-empty"><BriefcaseBusiness size={24} /><h2>No matching jobs yet</h2><p>Discovery adds email applications and employer career portal listings as permitted sources are scanned.</p><Link className="secondary-button" to="/walk-in-drives">Browse walk-in drives <ArrowRight size={15} /></Link></div>
         ) : filteredJobs.length === 0 ? (
-          <div className="opportunity-empty"><Search size={24} /><h2>No jobs match these filters</h2><p>Clear the filters to see all matched email application jobs.</p><button className="secondary-button" type="button" onClick={resetFilters}>Clear filters</button></div>
+          <div className="opportunity-empty"><Search size={24} /><h2>No jobs on this page match these filters</h2><p>Clear the filters or check another result page.</p><button className="secondary-button" type="button" onClick={resetFilters}>Clear filters</button></div>
         ) : (
           <div className="opportunity-list">
             {filteredJobs.map((job) => {
               const score = Number.isFinite(job.match?.match_score) ? job.match.match_score : null
               const matchedSkills = Array.isArray(job.match?.matched_skills) ? job.match.matched_skills : []
+              const matchComponents = Array.isArray(job.match?.components) ? job.match.components : []
+              const matchUncertainties = Array.isArray(job.match?.uncertainties) ? job.match.uncertainties : []
+              const strictFailures = Array.isArray(job.match?.strict_failures) ? job.match.strict_failures : []
+              const matchNotes = matchComponents.filter((item) => item.note && item.status !== 'unknown').map((item) => item.note)
+              const applicationUrl = safeHttpUrl(job.application_url || job.source_url)
+              const emailApplication = job.application_method === 'email' && Boolean(job.hr_email)
               const chips = [
                 Number.isInteger(job.experience_min_months) || Number.isInteger(job.experience_max_months) ? formatExperience(job.experience_min_months, job.experience_max_months) : null,
                 job.salary_text,
                 job.employment_type,
                 job.work_mode,
                 job.posted_at ? `Posted ${formatShortDate(job.posted_at)}` : null,
+                job.freshness ? `${job.freshness.status === 'fresh' ? 'Fresh' : job.freshness.status === 'recent' ? 'Recent' : job.freshness.status === 'old' ? 'Older' : 'Date unknown'}${job.freshness.confidence === 'date_only' ? ' · date only' : ''}` : null,
               ].filter(Boolean)
               return (
                 <article className="opportunity-card opportunity-card--job" key={job.id}>
                   <div className="opportunity-card-summary">
                     <div className="opportunity-role"><span className="opportunity-company">{job.company_name}</span><h2>{job.title}</h2><p>{locationLabel(job)}</p></div>
-                    <div className={`opportunity-match ${job.match?.eligibility_status === 'partially_eligible' ? 'opportunity-match--partial' : ''}`} aria-label={score === null ? matchLabel(score) : `${matchLabel(score)}, ${score}% profile match`}><span>{matchLabel(score)}</span><strong>{score === null ? 'N/A' : `${score}%`}</strong><small>profile match</small></div>
+                    <div className={`opportunity-match ${job.match?.eligibility_status === 'partially_eligible' ? 'opportunity-match--partial' : ''}${job.match?.eligibility_status === 'ineligible' ? ' opportunity-match--ineligible' : ''}${job.match?.eligibility_status === 'unknown' ? ' opportunity-match--unknown' : ''}`} aria-label={`${eligibilityLabel(job.match)}${score === null ? '' : `, ${score}% score`}`}><span>{eligibilityLabel(job.match)}</span><strong>{score === null ? 'N/A' : `${score}%`}</strong><small>profile match score</small></div>
                   </div>
                   {chips.length > 0 && <div className="opportunity-chip-row">{chips.map((chip, index) => <span className="opportunity-chip" key={`${index}-${chip}`}>{chip}</span>)}</div>}
-                  <div className="opportunity-match-reason"><span>PROFILE OVERLAP</span><p>{matchedSkills.length > 0 ? `Matches ${matchedSkills.slice(0, 5).join(', ')}${matchedSkills.length > 5 ? ` +${matchedSkills.length - 5} more` : ''}` : job.match?.explanation || 'Matched using your confirmed profile details.'}</p></div>
+                  <div className="opportunity-chip-row" aria-label="Risk and duplicate review status">
+                    <span className={`verification-badge verification-badge--${job.risk_status === 'blocked' ? 'failed' : job.risk_status === 'review_required' ? 'review' : 'confirmed'}`}>{job.risk_status === 'clear' ? 'No risk flags' : job.risk_status === 'blocked' ? 'Application blocked by risk signal' : 'Risk review required'}</span>
+                    {job.possible_duplicate && <span className="verification-badge verification-badge--review">Possible duplicate under admin review</span>}
+                    {job.confirmed_duplicate && <span className="verification-badge verification-badge--review">Same opening as another discovered post</span>}
+                  </div>
+                  {Array.isArray(job.risk_flags) && job.risk_flags.length > 0 && <p className="opportunity-note">Risk signals: {job.risk_flags.map((flag) => flag.replaceAll('_', ' ').toLowerCase()).join(', ')}. These signals are conservative indicators and need source review.</p>}
+                  <div className="opportunity-match-reason">
+                    <span>PROFILE MATCH</span>
+                    <p>{matchedSkills.length > 0 ? `Matches ${matchedSkills.slice(0, 5).join(', ')}${matchedSkills.length > 5 ? ` +${matchedSkills.length - 5} more` : ''}` : 'Based on confirmed profile information.'}</p>
+                    <p className="match-coverage">Evidence coverage: {Number.isFinite(job.match?.coverage_score) ? `${job.match.coverage_score}%` : 'unknown'}. The match score uses dimensions with confirmed data.</p>
+                    {matchComponents.length > 0 && <div className="match-breakdown" aria-label="Match dimension breakdown">{matchComponents.map((item) => <span className={`match-component match-component--${item.status}`} key={item.dimension} title={item.note || `${matchDimensionLabel(item.dimension)} ${matchStatusLabel(item.status)}`}>{matchDimensionLabel(item.dimension)}: {item.score === null ? 'Unknown' : `${item.score}%`} · {matchStatusLabel(item.status)}</span>)}</div>}
+                    {strictFailures.length > 0 && <p className="match-strict-failures"><strong>Strict eligibility:</strong> {strictFailures.join(' ')}</p>}
+                    {matchNotes.length > 0 && <p><strong>Dimension notes:</strong> {matchNotes.join(' ')}</p>}
+                    {matchUncertainties.length > 0 && <p className="match-uncertainty"><strong>Unknown profile details:</strong> {matchUncertainties.join(' ')}</p>}
+                  </div>
                   <details className="opportunity-details">
                     <summary>Role and application details <ChevronDown size={15} /></summary>
                     <div className="opportunity-details-content">
@@ -245,7 +213,8 @@ export default function JobsPage() {
                       {job.responsibilities?.length > 0 && <p className="opportunity-detail-line"><strong>Role details:</strong> {listText(job.responsibilities)}</p>}
                       {job.preferred_skills?.length > 0 && <p className="opportunity-detail-line"><strong>Preferred skills:</strong> {listText(job.preferred_skills)}</p>}
                       <div className="opportunity-details-grid">
-                        <div><span>Application email</span><strong>{job.hr_email || 'Not listed'}</strong></div>
+                        <div><span>Application route</span><strong>{emailApplication ? 'Email to HR' : 'Employer career portal'}</strong></div>
+                        <div><span>Application email</span><strong>{emailApplication ? job.hr_email : 'Not listed'}</strong></div>
                         <div><span>Employment</span><strong>{job.employment_type || 'Not listed'}</strong></div>
                         <div><span>Work mode</span><strong>{job.work_mode || 'Not listed'}</strong></div>
                         <div><span>Salary</span><strong>{job.salary_text || 'Not listed'}</strong></div>
@@ -254,13 +223,21 @@ export default function JobsPage() {
                       </div>
                     </div>
                   </details>
-                  <div className="opportunity-card-actions"><button className="primary-button" type="button" onClick={() => prepareDraft(job)} disabled={draftBusy}>{draftBusy ? <LoaderCircle size={15} className="spin" /> : <Mail size={15} />} Prepare application email</button></div>
-                  <OpportunitySourceFooter sourceUrl={job.source_url} sourceName={job.source_name} verified={job.verification_status === 'verified_from_source'} lastVerifiedAt={job.last_verified_at} evidence={job.email_application_evidence} label="HR application email instruction found in source text" />
+                  <div className="opportunity-card-actions">
+                    {emailApplication ? (
+                      <span className="opportunity-note"><Mail size={15} /> Email applications are not available yet. Gmail send access and separate automatic-send consent must be implemented before any message is generated or sent.</span>
+                    ) : applicationUrl ? (
+                      <a className="primary-button" href={applicationUrl} target="_blank" rel="noreferrer"><ExternalLink size={15} /> Open career portal</a>
+                    ) : <span className="opportunity-note">Application link not listed</span>}
+                  </div>
+                  <SourceEvidenceDetails evidence={job.field_evidence} excludeFields={emailApplication ? ['hrEmail', 'hr_email'] : []} />
+                  <OpportunitySourceFooter sourceUrl={job.source_url} sourceName={job.source_name} verified={job.verification_status === 'verified_from_source'} lastVerifiedAt={job.last_verified_at} evidence={emailApplication ? job.email_application_evidence : null} label={emailApplication ? 'HR application email instruction found in source text' : 'Employer job listing'} />
                 </article>
               )
             })}
           </div>
         )}
+        {!loading && result && !result.profileRequired && <OpportunityPagination page={result.page} limit={result.limit} total={result.total} loading={loading} onPageChange={(page) => load(submittedSearch, page)} />}
       </div>
     </main>
   )

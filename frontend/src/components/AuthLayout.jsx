@@ -17,7 +17,7 @@ export default function AuthLayout({ children, compact = false }) {
           <ol className="auth-flow-steps" aria-label="How Auto-Applier works">
             <li><span className="auth-flow-icon"><FileText size={17} /></span><span><strong>Upload your resume</strong><small>Review and confirm the profile details we find.</small></span><b>01</b></li>
             <li><span className="auth-flow-icon"><Search size={17} /></span><span><strong>Review matched opportunities</strong><small>Check job and drive details against your profile.</small></span><b>02</b></li>
-            <li><span className="auth-flow-icon"><Mail size={17} /></span><span><strong>Prepare your application</strong><small>Review the draft and send it from your email app.</small></span><b>03</b></li>
+            <li><span className="auth-flow-icon"><Mail size={17} /></span><span><strong>Connect your application email</strong><small>HR mail generation requires Gmail connection and automatic-send consent.</small></span><b>03</b></li>
           </ol>
         </div>
         <div className="story-footer"><span>Built for your next move.</span><ArrowUpRight size={16} /></div>

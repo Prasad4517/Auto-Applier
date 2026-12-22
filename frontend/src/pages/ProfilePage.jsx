@@ -5,7 +5,7 @@ import { useAuth } from '../auth/useAuth'
 import ResumeProfileForm from '../components/ResumeProfileForm'
 import WorkspaceHeader from '../components/WorkspaceHeader'
 import WorkspaceSectionTabs from '../components/WorkspaceSectionTabs'
-import { cleanProfileForSave, emptyProfile } from '../utils/resume-profile'
+import { cleanProfileForSave, emptyProfile, withProfileItemKeys } from '../utils/resume-profile'
 import useUnsavedChangesWarning from '../hooks/useUnsavedChangesWarning'
 
 export default function ProfilePage() {
@@ -26,7 +26,7 @@ export default function ProfilePage() {
     resumeApi.getProfile()
       .then((result) => {
         if (!active) return
-        const nextProfile = { ...emptyProfile(), ...result.profile }
+        const nextProfile = withProfileItemKeys({ ...emptyProfile(), ...result.profile })
         setProfile(nextProfile)
         setSavedSnapshot(JSON.stringify(cleanProfileForSave(nextProfile)))
         setProfileExists(result.exists)
@@ -51,7 +51,7 @@ export default function ProfilePage() {
     try {
       const submitted = cleanProfileForSave(profile)
       const result = await resumeApi.updateProfile(submitted)
-      const nextProfile = { ...emptyProfile(), ...(result.profile || submitted) }
+      const nextProfile = withProfileItemKeys({ ...emptyProfile(), ...(result.profile || submitted) })
       setProfile(nextProfile)
       setSavedSnapshot(JSON.stringify(cleanProfileForSave(nextProfile)))
       setProfileExists(true)
