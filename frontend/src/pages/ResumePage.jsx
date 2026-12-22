@@ -1,23 +1,16 @@
-import { FileText, LoaderCircle, RefreshCw, Sparkles, Trash2, UploadCloud } from 'lucide-react'
+import { FileText, LoaderCircle, RefreshCw, Sparkles, Trash2 } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
-import { Link } from 'react-router-dom'
+import { Link, useLocation } from 'react-router-dom'
 import { resumeApi } from '../api/resume-api'
 import { useAuth } from '../auth/useAuth'
 import ResumeProfileForm from '../components/ResumeProfileForm'
+import ResumeUploadCard from '../components/ResumeUploadCard'
 import WorkspaceHeader from '../components/WorkspaceHeader'
-import WorkspaceSectionTabs from '../components/WorkspaceSectionTabs'
 import { cleanProfileForSave, profileFromExtraction, withProfileItemKeys } from '../utils/resume-profile'
 import useUnsavedChangesWarning from '../hooks/useUnsavedChangesWarning'
 
-const MAX_UPLOAD_BYTES = 10 * 1024 * 1024
-const ALLOWED_EXTENSIONS = new Set(['pdf', 'docx', 'rtf'])
 const IN_PROGRESS = new Set(['pending', 'processing'])
 const REVIEW_TABS = ['parsed', 'original', 'issues']
-const CONSENT_REQUIRED_MESSAGE = 'Agree to have Auto-Applier extract resume details before uploading.'
-
-function extensionOf(name) {
-  return name.split('.').pop()?.toLowerCase() || ''
-}
 
 function prettyStatus(status) {
   return ({ pending: 'Queued', processing: 'Processing', review_required: 'Ready to review', completed: 'Confirmed', failed: 'Needs attention' })[status] || 'Unknown'
@@ -47,11 +40,12 @@ function statusIcon(status) {
 
 export default function ResumePage() {
   const { user, signOut } = useAuth()
+  const location = useLocation()
   const [resumes, setResumes] = useState([])
   const [listLoading, setListLoading] = useState(true)
   const [listError, setListError] = useState('')
   const [listLoadVersion, setListLoadVersion] = useState(0)
-  const [selectedId, setSelectedId] = useState('')
+  const [selectedId, setSelectedId] = useState(() => location.state?.resumeId || '')
   const [selectedStatus, setSelectedStatus] = useState(null)
   const [extracted, setExtracted] = useState(null)
   const [reviewProfile, setReviewProfile] = useState(null)
@@ -60,9 +54,6 @@ export default function ResumePage() {
   const [profileChecking, setProfileChecking] = useState(false)
   const [reviewSnapshot, setReviewSnapshot] = useState('')
   const [replaceConfirmed, setReplaceConfirmed] = useState(false)
-  const [selectedFile, setSelectedFile] = useState(null)
-  const [processingConsent, setProcessingConsent] = useState(false)
-  const [uploadProgress, setUploadProgress] = useState(0)
   const [uploading, setUploading] = useState(false)
   const [saving, setSaving] = useState(false)
   const [retrying, setRetrying] = useState(false)
@@ -87,12 +78,17 @@ export default function ResumePage() {
         if (!active) return
         const availableResumes = Array.isArray(items) ? items : []
         setResumes(availableResumes)
-        if (availableResumes.length > 0) setSelectedId((current) => current || availableResumes[0].id)
+        setSelectedId((current) => {
+          const requestedId = location.state?.resumeId
+          if (current && availableResumes.some((resume) => resume.id === current)) return current
+          if (requestedId && availableResumes.some((resume) => resume.id === requestedId)) return requestedId
+          return availableResumes[0]?.id || ''
+        })
       })
       .catch((error) => { if (active) setListError(error.message || 'Could not load your resumes.') })
       .finally(() => { if (active) setListLoading(false) })
     return () => { active = false }
-  }, [listLoadVersion])
+  }, [listLoadVersion, location.state?.resumeId])
 
   useEffect(() => {
     if (!selectedId) return undefined
@@ -145,53 +141,21 @@ export default function ResumePage() {
     return () => { active = false; clearTimeout(timer) }
   }, [selectedId, refreshKey, loadedReviewId])
 
-  async function handleUpload(event) {
-    event.preventDefault()
-    if (uploading || saving || retrying || deleting || downloadBusy) return
-    const formElement = event.currentTarget
+  function handleUploadComplete(resume) {
     setPageError('')
     setSuccess('')
-    if (!selectedFile) {
-      setPageError('Choose a resume file first.')
-      return
-    }
-    if (!processingConsent) {
-      setPageError(CONSENT_REQUIRED_MESSAGE)
-      return
-    }
-    if (!ALLOWED_EXTENSIONS.has(extensionOf(selectedFile.name))) {
-      setPageError('Choose a PDF, DOCX, or RTF file.')
-      return
-    }
-    if (selectedFile.size > MAX_UPLOAD_BYTES) {
-      setPageError('Resume files must be 10 MB or smaller.')
-      return
-    }
-    if (reviewDirty && !window.confirm('This resume review has unsaved changes. Continue uploading and discard them?')) return
-    setUploading(true)
-    setUploadProgress(0)
-    try {
-      const resume = await resumeApi.upload(selectedFile, setUploadProgress)
-      setResumes((current) => [resume, ...current])
-      setSelectedStatus(null)
-      setExtracted(null)
-      setReviewProfile(null)
-      setReviewSnapshot('')
-      setLoadedReviewId('')
-      setProfileCheckComplete(false)
-      setReviewTab('parsed')
-      setReplaceConfirmed(false)
-      setSelectedId(resume.id)
-      setSelectedFile(null)
-      setProcessingConsent(false)
-      setStatusCheckError('')
-      formElement.reset()
-      setSuccess('Your resume is stored securely and processing has started.')
-    } catch (error) {
-      setPageError(error.message)
-    } finally {
-      setUploading(false)
-    }
+    setResumes((current) => [resume, ...current.filter((item) => item.id !== resume.id)])
+    setSelectedStatus(null)
+    setExtracted(null)
+    setReviewProfile(null)
+    setReviewSnapshot('')
+    setLoadedReviewId('')
+    setProfileCheckComplete(false)
+    setReviewTab('parsed')
+    setReplaceConfirmed(false)
+    setSelectedId(resume.id)
+    setStatusCheckError('')
+    setSuccess('Your resume is stored securely and processing has started.')
   }
 
   async function handleRetry() {
@@ -385,20 +349,10 @@ export default function ResumePage() {
         <div className="workspace-title-row">
           <div><span className="eyebrow eyebrow--green"><Sparkles size={14} /> RESUME SETUP</span><h1>Build your candidate profile</h1><p>Upload your resume, review what was found, and confirm the information used for job matching.</p></div>
         </div>
-        <WorkspaceSectionTabs label="Profile area" active="/resume" items={[{ to: '/resume', label: 'Resume review' }, { to: '/profile', label: 'Candidate profile' }]} />
-
         {pageError && <div className="inline-message inline-message--error" role="alert">{pageError}</div>}
         {success && <div className="inline-message inline-message--success" role="status">{success}</div>}
 
-        <section className={`resume-upload-card${resumes.length > 0 ? ' resume-upload-card--compact' : ''}`}>
-          <div className="resume-upload-heading"><div className="resume-upload-icon"><UploadCloud size={22} /></div><div><h2>{resumes.length > 0 ? 'Add or replace a resume' : 'Upload a resume'}</h2><p>PDF, DOCX or RTF. Maximum 10 MB.</p></div></div>
-          <label className="resume-processing-consent"><input type="checkbox" checked={processingConsent} disabled={uploading || saving || retrying || deleting || downloadBusy} onChange={(event) => { const checked = event.target.checked; setProcessingConsent(checked); if (checked) setPageError((current) => current === CONSENT_REQUIRED_MESSAGE ? '' : current) }} /><span>I agree to have Auto-Applier extract details from this resume on its backend. No external AI provider receives the document. Extracted details wait for my review before they are saved to my profile.</span></label>
-          <form className="resume-upload-form" onSubmit={handleUpload}>
-            <label className="file-picker"><input type="file" disabled={uploading || saving || retrying || deleting || downloadBusy} accept=".pdf,.docx,.rtf,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/rtf,text/rtf" onChange={(event) => { setSelectedFile(event.target.files?.[0] || null); setProcessingConsent(false) }} /><span>{selectedFile ? selectedFile.name : 'Choose a file'}</span><small>{selectedFile ? `${(selectedFile.size / (1024 * 1024)).toFixed(2)} MB` : 'Your original file stays private'}</small></label>
-            <button className="primary-button" type="submit" disabled={uploading || saving || retrying || deleting || downloadBusy || listLoading || Boolean(listError) || !selectedFile || !processingConsent}>{uploading ? `Uploading ${uploadProgress}%` : 'Upload resume'}</button>
-          </form>
-          {uploading && <div className="upload-progress" role="progressbar" aria-label="Resume upload progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow={uploadProgress}><span style={{ width: `${uploadProgress}%` }} /></div>}
-        </section>
+        <ResumeUploadCard compact title={resumes.length > 0 ? 'Add or replace a resume' : 'Upload a resume'} disabled={saving || retrying || deleting || downloadBusy || listLoading || Boolean(listError)} onUploadStart={() => !reviewDirty || window.confirm('This resume review has unsaved changes. Continue uploading and discard them?')} onUploadingChange={setUploading} onError={setPageError} onUploaded={handleUploadComplete} />
 
         <section className="resume-workspace-grid" aria-label="Resume management">
           <aside className="resume-list-panel">

@@ -4,6 +4,7 @@ const settings = require('../../config/discovery-settings');
 const discoveryService = require('./discovery-service');
 const multiSourceService = require('./multi-source-service');
 const providerQueryService = require('./provider-query-service');
+const { DISCOVERY_SCHEDULER_INITIAL_DELAY_MS } = require('../../constants/discovery-constants');
 
 function createDiscoveryScheduler({
   schedulerSettings = settings,
@@ -18,13 +19,17 @@ function createDiscoveryScheduler({
   logger = console,
 } = {}) {
   return function startDiscoveryScheduler() {
-    if (!schedulerSettings.enabled) return async () => {};
+    if (!schedulerSettings.enabled) {
+      logger.info('[discovery] Scheduler is disabled by DISCOVERY_ENABLED.');
+      return async () => {};
+    }
 
     let stopped = false;
     let timer = null;
     let activeRun = null;
     let nextBraveRunAt = 0;
     let nextTavilyRunAt = 0;
+    let nextTavilyExtractRunAt = 0;
     const run = async () => {
       if (stopped || activeRun) return activeRun;
       activeRun = (async () => {
@@ -61,13 +66,31 @@ function createDiscoveryScheduler({
             if (code !== 'DISCOVERY_PROVIDER_SEARCH_RUNNING') logger.error('[discovery] Scheduled Tavily query engine failed:', code);
           }
         }
+
+        if (queryService.canRunTavilyExtract?.() && now() >= nextTavilyExtractRunAt) {
+          nextTavilyExtractRunAt = now() + schedulerSettings.providerSearchIntervalMs;
+          try {
+            const result = await queryService.runPendingTavilyIngestion();
+            if (result.resultsProcessed) logger.info('[discovery] Scheduled Tavily ingestion completed:', result.resultsProcessed, result.jobsSaved);
+          } catch (error) {
+            const code = typeof error?.code === 'string' ? error.code : 'TAVILY_INGESTION_FAILED';
+            if (code !== 'DISCOVERY_PROVIDER_SEARCH_RUNNING') logger.error('[discovery] Scheduled Tavily ingestion failed:', code);
+          }
+        }
       })().finally(() => {
         activeRun = null;
       });
       return activeRun;
     };
 
-    const firstRun = setTimeoutImpl(run, 30_000);
+    logger.info('[discovery] Scheduler started.', {
+      firstRunDelayMs: DISCOVERY_SCHEDULER_INITIAL_DELAY_MS,
+      sourcePollIntervalMs: schedulerSettings.sourcePollIntervalMs,
+      registeredSourceIntervals: 'per source checkpoint',
+      braveIntervalMs: schedulerSettings.intervalMs,
+      providerSearchIntervalMs: schedulerSettings.providerSearchIntervalMs,
+    });
+    const firstRun = setTimeoutImpl(run, DISCOVERY_SCHEDULER_INITIAL_DELAY_MS);
     timer = setIntervalImpl(run, schedulerSettings.sourcePollIntervalMs);
     firstRun?.unref?.();
     timer?.unref?.();

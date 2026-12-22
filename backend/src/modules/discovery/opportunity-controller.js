@@ -1,10 +1,27 @@
 'use strict';
 
 const opportunityService = require('./opportunity-service');
+const jobImportService = require('./job-import-service');
+
+async function importJob(request, response, next) {
+  try {
+    return response.status(201).json({ data: await jobImportService.importJob(request.auth.user.id, request.body) });
+  } catch (error) {
+    return next(error);
+  }
+}
 
 async function listJobs(request, response, next) {
   try {
     return response.status(200).json({ data: await opportunityService.listJobs(request.auth.user.id, request.query) });
+  } catch (error) {
+    return next(error);
+  }
+}
+
+async function getOpportunitySummary(request, response, next) {
+  try {
+    return response.status(200).json({ data: await opportunityService.getOpportunitySummary(request.auth.user.id) });
   } catch (error) {
     return next(error);
   }
@@ -92,8 +109,10 @@ async function updateNotificationPreferences(request, response, next) {
 }
 
 module.exports = {
+  importJob,
   createApplicationDraft,
   getJob,
+  getOpportunitySummary,
   getNotificationPreferences,
   getWalkinDrive,
   listApplications,

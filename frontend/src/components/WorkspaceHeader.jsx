@@ -1,18 +1,26 @@
-import { Bell, BriefcaseBusiness, ChevronDown, FileText, LayoutDashboard, Search, Settings, UserRound } from 'lucide-react'
+import { Bell, BriefcaseBusiness, FileText, LayoutDashboard, LogOut, Search, Settings, UserRound, X } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { discoveryApi } from '../api/discovery-api'
 
-const PRIMARY_LINKS = [
-  { to: '/dashboard', label: 'Dashboard', icon: LayoutDashboard },
-  { to: '/jobs', label: 'Opportunities', icon: Search, matches: ['/jobs', '/walk-in-drives'] },
-  { to: '/applications', label: 'Applications', icon: FileText, matches: ['/applications'] },
-  { to: '/profile', label: 'Profile', icon: UserRound, matches: ['/profile', '/resume'] },
-]
-
-const MOBILE_LINKS = [
-  ...PRIMARY_LINKS.map((link) => link.to === '/jobs' ? { ...link, label: 'Jobs' } : link),
-  { to: '/settings', label: 'Settings', icon: Settings },
+const NAVIGATION_GROUPS = [
+  {
+    label: 'Workspace',
+    links: [
+      { to: '/dashboard', label: 'Dashboard', icon: LayoutDashboard },
+      { to: '/jobs', label: 'Opportunities', icon: Search, matches: ['/jobs', '/walk-in-drives'] },
+      { to: '/applications', label: 'Applications', icon: FileText },
+      { to: '/resume', label: 'Resume parsing', icon: FileText },
+      { to: '/profile', label: 'Candidate profile', icon: UserRound },
+    ],
+  },
+  {
+    label: 'Account',
+    links: [
+      { to: '/notifications', label: 'Notifications', icon: Bell },
+      { to: '/settings', label: 'Settings', icon: Settings },
+    ],
+  },
 ]
 
 function isActiveLink(link, active) {
@@ -25,6 +33,7 @@ function initials(name) {
 
 export default function WorkspaceHeader({ active, user, signOut, signOutError = '', signingOut = false }) {
   const [unreadCount, setUnreadCount] = useState(0)
+  const [mobileOpen, setMobileOpen] = useState(false)
 
   useEffect(() => {
     let mounted = true
@@ -50,50 +59,70 @@ export default function WorkspaceHeader({ active, user, signOut, signOutError = 
     }
   }, [])
 
+  useEffect(() => {
+    if (!mobileOpen) return undefined
+    const previousOverflow = document.body.style.overflow
+    document.body.style.overflow = 'hidden'
+    function closeOnEscape(event) {
+      if (event.key === 'Escape') setMobileOpen(false)
+    }
+    window.addEventListener('keydown', closeOnEscape)
+    return () => {
+      document.body.style.overflow = previousOverflow
+      window.removeEventListener('keydown', closeOnEscape)
+    }
+  }, [mobileOpen])
+
   const notificationLabel = unreadCount > 0 ? `Notifications, ${unreadCount} unread` : 'Notifications'
 
   return (
     <>
       <a className="skip-link" href="#workspace-content">Skip to content</a>
-      <header className="workspace-header">
-        <Link className="brand" to="/dashboard" aria-label="Auto-Applier dashboard">
+      <header className="workspace-mobile-header">
+        <button className="sidebar-menu-button" type="button" aria-label={mobileOpen ? 'Close navigation menu' : 'Open navigation menu'} aria-expanded={mobileOpen} aria-controls="workspace-sidebar" onClick={() => setMobileOpen((current) => !current)}>
+          {mobileOpen ? <X size={20} /> : <span className="sidebar-menu-glyph" aria-hidden="true"><span /><span /><span /></span>}
+        </button>
+        <Link className="brand" to="/dashboard" aria-label="Auto-Applier dashboard" onClick={() => setMobileOpen(false)}>
+          <span className="brand-mark"><BriefcaseBusiness size={17} /></span>
+          <span>auto<span className="brand-accent">applier</span></span>
+        </Link>
+        <span className="mobile-account-avatar" aria-label={user?.name || 'Account'}>{initials(user?.name)}</span>
+      </header>
+      {mobileOpen && <button className="sidebar-backdrop" type="button" aria-label="Close navigation menu" onClick={() => setMobileOpen(false)} />}
+      <aside id="workspace-sidebar" className={`workspace-sidebar${mobileOpen ? ' is-open' : ''}`} aria-label="Main navigation">
+        <Link className="brand workspace-sidebar-brand" to="/dashboard" aria-label="Auto-Applier dashboard" onClick={() => setMobileOpen(false)}>
           <span className="brand-mark"><BriefcaseBusiness size={18} /></span>
           <span>auto<span className="brand-accent">applier</span></span>
         </Link>
-        <nav className="workspace-nav" aria-label="Primary navigation">
-          {PRIMARY_LINKS.map((link) => {
-            const LinkIcon = link.icon
-            const selected = isActiveLink(link, active)
-            return <Link key={link.to} to={link.to} className={selected ? 'is-active' : ''} aria-current={selected ? 'page' : undefined}><LinkIcon className="workspace-nav-icon" size={15} /><span>{link.label}</span></Link>
-          })}
-        </nav>
-        <div className="workspace-header-actions">
-          <Link className={`header-notifications ${active === '/notifications' ? 'is-active' : ''}`} to="/notifications" aria-label={notificationLabel} aria-current={active === '/notifications' ? 'page' : undefined}>
-            <Bell size={18} />
-            {unreadCount > 0 && <span className="notification-count" aria-hidden="true">{unreadCount > 9 ? '9+' : unreadCount}</span>}
-          </Link>
-          <details className="account-menu">
-            <summary aria-label={`Account menu for ${user?.name || 'your account'}`}>
-              <span className="account-avatar" aria-hidden="true">{initials(user?.name)}</span>
-              <span className="account-menu-name">{user?.name?.split(' ')[0] || 'Account'}</span>
-              <ChevronDown className="account-chevron" size={14} />
-            </summary>
-            <div className="account-menu-panel">
-              <div className="account-menu-identity"><strong>{user?.name || 'Auto-Applier account'}</strong><span>{user?.email || ''}</span></div>
-              <Link to="/settings"><Settings size={15} /> Settings</Link>
-              <button type="button" onClick={signOut} disabled={signingOut}>{signingOut ? 'Signing out…' : 'Sign out'}</button>
+        <nav className="workspace-side-nav" aria-label="Primary navigation">
+          {NAVIGATION_GROUPS.map((group) => (
+            <div className="workspace-side-nav-group" key={group.label}>
+              <span className="workspace-side-nav-label">{group.label}</span>
+              {group.links.map((link) => {
+                const LinkIcon = link.icon
+                const selected = isActiveLink(link, active)
+                return (
+                  <Link key={link.to} to={link.to} className={selected ? 'is-active' : ''} aria-current={selected ? 'page' : undefined} aria-label={link.to === '/notifications' ? notificationLabel : undefined} onClick={() => setMobileOpen(false)}>
+                    <LinkIcon size={17} aria-hidden="true" />
+                    <span>{link.label}</span>
+                    {link.to === '/notifications' && unreadCount > 0 && <span className="sidebar-notification-count" aria-hidden="true">{unreadCount > 9 ? '9+' : unreadCount}</span>}
+                  </Link>
+                )
+              })}
             </div>
-          </details>
+          ))}
+        </nav>
+        <div className="sidebar-account">
+          <div className="sidebar-account-identity">
+            <span className="account-avatar" aria-hidden="true">{initials(user?.name)}</span>
+            <span><strong>{user?.name || 'Auto-Applier account'}</strong><small>{user?.email || ''}</small></span>
+          </div>
+          {signOutError && <p className="workspace-signout-error" role="alert">{signOutError}</p>}
+          <button className="sidebar-signout" type="button" onClick={signOut} disabled={signingOut}>
+            <LogOut size={16} aria-hidden="true" />{signingOut ? 'Signing out…' : 'Sign out'}
+          </button>
         </div>
-      </header>
-      {signOutError && <p className="workspace-signout-error" role="alert">{signOutError}</p>}
-      <nav className="mobile-tabbar" aria-label="Mobile navigation">
-        {MOBILE_LINKS.map((link) => {
-          const selected = isActiveLink(link, active)
-          const TabIcon = link.icon
-          return <Link key={link.to} to={link.to} className={selected ? 'is-active' : ''} aria-current={selected ? 'page' : undefined}><TabIcon size={18} /><span>{link.label}</span></Link>
-        })}
-      </nav>
+      </aside>
     </>
   )
 }

@@ -25,7 +25,7 @@ const booleanFact = () => z.object({
 const textFacts = () => z.array(textFact());
 
 const opportunityExtractionSchema = z.object({
-  opportunityType: z.enum(['email_job', 'walkin_drive', 'irrelevant']),
+  opportunityType: z.enum(['email_job', 'job_posting', 'walkin_drive', 'irrelevant']),
   isHiring: booleanFact(),
   isCancelled: booleanFact(),
   title: textFact(),

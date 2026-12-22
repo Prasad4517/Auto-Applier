@@ -2,6 +2,7 @@
 
 const settings = require('../../config/discovery-settings');
 const { assessJobRisk } = require('./risk-assessment');
+const { findEmailApplication } = require('./job-extraction');
 
 const EMAIL_PATTERN = /^[a-z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/i;
 const APPLICATION_INTENT = /(?:send|share|email|mail|forward|submit|apply|reach\s+out).{0,100}(?:resume|cv|profile|application|candidature|mailbox)|(?:resume|cv|profile|application).{0,100}(?:send|share|email|mail|forward|submit|apply|reach\s+out)/i;
@@ -104,9 +105,9 @@ function indiaToday() {
   return `${values.year}-${values.month}-${values.day}`;
 }
 
-function validateExtraction(extraction, pageText, canonicalUrl, sourceName) {
+function validateExtraction(extraction, pageText, canonicalUrl, sourceName, { allowMissingSourceUrl = false } = {}) {
   const sourceUrl = safeHttpsUrl(canonicalUrl);
-  if (!sourceUrl || sourceUrl.length > 1000) return null;
+  if ((!sourceUrl && !allowMissingSourceUrl) || (sourceUrl && sourceUrl.length > 1000)) return null;
   if (!extraction || extraction.opportunityType === 'irrelevant' || extraction.isHiring?.value !== true
       || !evidenceIsPresent(pageText, extraction.isHiring?.evidence)) return null;
 
@@ -138,9 +139,10 @@ function validateExtraction(extraction, pageText, canonicalUrl, sourceName) {
   if (extraction.opportunityType === 'email_job') {
     const email = supportedValue(pageText, extraction.hrEmail)?.trim().toLowerCase() || null;
     const applicationEvidence = extraction.hrEmail?.evidence || '';
+    const evidenceEmail = findEmailApplication(applicationEvidence);
     const appMethod = extraction.applicationMethod === 'email' && email && evidenceIsPresent(pageText, applicationEvidence)
-      && applicationEvidence.toLowerCase().includes(email)
-      && hasEmailApplicationIntent(applicationEvidence, email);
+      && (applicationEvidence.toLowerCase().includes(email) || evidenceEmail?.email === email)
+      && (hasEmailApplicationIntent(applicationEvidence, email) || evidenceEmail?.email === email);
     if (!appMethod || email.length > 254) return null;
 
     const deadline = validDate(supportedValue(pageText, extraction.deadline));
@@ -180,6 +182,7 @@ function validateExtraction(extraction, pageText, canonicalUrl, sourceName) {
       country,
       hrEmail: email,
       emailApplicationEvidence: applicationEvidence.slice(0, 500),
+      applicationMethod: 'email',
       applicationUrl: safeHttpsUrl(supportedValue(pageText, extraction.applicationUrl))?.slice(0, 1000) || null,
       applicationDeadline: deadline,
       postedAt: postedAt ? new Date(`${postedAt}T00:00:00.000Z`) : null,
@@ -187,13 +190,64 @@ function validateExtraction(extraction, pageText, canonicalUrl, sourceName) {
       joiningPreference: supportedValue(pageText, extraction.joiningPreference)?.slice(0, 100) || null,
       sourceName,
       sourceUrl,
-      sourceUrls: [sourceUrl],
+      sourceUrls: sourceUrl ? [sourceUrl] : [],
       verificationStatus: 'verified_from_source',
       riskStatus: risk.risk_status,
       riskFlags: risk.risk_flags,
       jobStatus: expired ? 'expired' : 'active',
       fieldEvidence: fieldEvidenceRecord,
       fingerprintFields: [companyName, title, city || '', email, deadline || ''].map((part) => String(part).toLowerCase().trim()),
+    };
+  }
+
+  if (extraction.opportunityType === 'job_posting') {
+    if (extraction.applicationMethod !== 'website') return null;
+    const applicationUrl = safeHttpsUrl(supportedValue(pageText, extraction.applicationUrl)) || sourceUrl;
+    if (!applicationUrl) return null;
+    const deadline = validDate(supportedValue(pageText, extraction.deadline));
+    const expired = Boolean(deadline && deadline < indiaToday());
+    const risk = assessJobRisk({ description: pageText, hrEmail: null, sourceUrl, sourceType: 'user_submission' });
+    return {
+      type: 'job_posting',
+      title,
+      companyName,
+      description: descriptionValue(pageText, {
+        title, companyName, city, state, country, requiredSkills, responsibilities,
+        experienceMinMonths: Number.isInteger(experienceMinMonths) ? experienceMinMonths : null,
+        experienceMaxMonths: Number.isInteger(experienceMaxMonths) ? experienceMaxMonths : null,
+      }),
+      requiredSkills,
+      preferredSkills,
+      responsibilities,
+      education,
+      passingYears,
+      graduationYearsAreStrict: extraction.graduationYearsAreStrict?.value === true && evidenceIsPresent(pageText, extraction.graduationYearsAreStrict.evidence),
+      experienceMinMonths: Number.isInteger(experienceMinMonths) ? experienceMinMonths : null,
+      experienceMaxMonths: Number.isInteger(experienceMaxMonths) ? experienceMaxMonths : null,
+      experienceMinIsStrict,
+      experienceMaxIsStrict,
+      employmentType: supportedValue(pageText, extraction.employmentType)?.slice(0, 50) || null,
+      workMode: supportedValue(pageText, extraction.workMode)?.slice(0, 30) || null,
+      salaryText: supportedValue(pageText, extraction.salaryText)?.slice(0, 255) || null,
+      city,
+      state,
+      country,
+      hrEmail: null,
+      emailApplicationEvidence: null,
+      applicationMethod: 'website',
+      applicationUrl: applicationUrl.slice(0, 1000),
+      applicationDeadline: deadline,
+      postedAt: postedAt ? new Date(`${postedAt}T00:00:00.000Z`) : null,
+      postedAtPrecision: postedAt ? 'day' : 'unknown',
+      sourceName,
+      sourceUrl,
+      sourceUrls: sourceUrl ? [sourceUrl] : [],
+      verificationStatus: 'verified_from_source',
+      riskStatus: risk.risk_status,
+      riskFlags: risk.risk_flags,
+      jobStatus: expired ? 'expired' : 'active',
+      fieldEvidence: evidenceRecord(extraction, pageText),
+      fingerprintFields: [companyName, title, city || '', applicationUrl, deadline || ''].map((part) => String(part).toLowerCase().trim()),
     };
   }
 
@@ -248,7 +302,7 @@ function validateExtraction(extraction, pageText, canonicalUrl, sourceName) {
     contactEmailEvidence: supportedValue(pageText, extraction.contactEmail) ? extraction.contactEmail.evidence.slice(0, 500) : null,
     sourceName,
     sourceUrl,
-    sourceUrls: [sourceUrl],
+    sourceUrls: sourceUrl ? [sourceUrl] : [],
     fingerprintFields: [companyName, title, city || '', driveDate || '', venueAddress || ''].map((part) => String(part).toLowerCase().trim()),
     fieldEvidence: evidenceRecord(extraction, pageText),
     verificationStatus: verified ? 'verified_from_source' : 'unverified',

@@ -15,6 +15,7 @@ const { validateExtraction, indiaToday } = require('./opportunity-validator');
 const { calculateMatch } = require('./matching-service');
 const { buildSearchQueries } = require('./search-query-generator');
 const { recordPossibleDuplicates } = require('./duplicate-review-service');
+const { DISCOVERY_TARGET_PROFILE_EMAIL } = require('../../constants/discovery-constants');
 
 const LOCK_NAME = 'auto_applier_discovery_v1';
 
@@ -97,7 +98,7 @@ async function reserveApiRequest(run) {
 
 function assertDiscoveryConfigured() {
   if (!settings.enabled) {
-    throw new AppError(503, 'DISCOVERY_DISABLED', 'Discovery is disabled. Configure and enable it in backend/.env.');
+    throw new AppError(503, 'DISCOVERY_DISABLED', 'Discovery is disabled. Set DISCOVERY_ENABLED=true in backend/src/constants/discovery-constants.js and restart the backend.');
   }
   if (!settings.braveSearchApiKey) {
     throw new AppError(503, 'BRAVE_NOT_CONFIGURED', 'Add BRAVE_SEARCH_API_KEY to backend/.env to enable discovery.');
@@ -118,7 +119,8 @@ function bravePersistenceConfigured() {
     && settings.allowedSourceHosts.length > 0 && Boolean(aiSettings.openAiApiKey);
 }
 
-async function loadProfiles() {
+async function loadProfiles(userEmail = null) {
+  const normalizedEmail = typeof userEmail === 'string' ? userEmail.trim().toLowerCase() : '';
   return UserProfile.findAll({
     include: [{
       model: User,
@@ -127,10 +129,15 @@ async function loadProfiles() {
       where: {
         status: 'active',
         email_verified_at: { [Op.not]: null },
+        ...(normalizedEmail ? { email: normalizedEmail } : {}),
       },
       attributes: ['id', 'name', 'email'],
     }],
   });
+}
+
+async function loadDiscoveryProfiles() {
+  return loadProfiles(DISCOVERY_TARGET_PROFILE_EMAIL);
 }
 
 function toJobRecord(opportunity, now) {
@@ -163,9 +170,9 @@ function toJobRecord(opportunity, now) {
     source_url: opportunity.sourceUrl,
     source_urls: opportunity.sourceUrls,
     fingerprint,
-    application_method: 'email',
-    hr_email: opportunity.hrEmail,
-    email_application_evidence: opportunity.emailApplicationEvidence,
+    application_method: opportunity.applicationMethod || (opportunity.type === 'email_job' ? 'email' : 'website'),
+    hr_email: opportunity.hrEmail || null,
+    email_application_evidence: opportunity.emailApplicationEvidence || null,
     application_url: opportunity.applicationUrl,
     application_deadline: opportunity.applicationDeadline ? new Date(`${opportunity.applicationDeadline}T00:00:00.000Z`) : null,
     posted_at: opportunity.postedAt,
@@ -382,7 +389,7 @@ async function processOpportunity(result, profiles, run) {
   const opportunity = validateExtraction(extracted, page.text, page.canonicalUrl, sourceHost(page.canonicalUrl));
   if (!opportunity) return null;
 
-  if (opportunity.type === 'email_job') {
+  if (opportunity.type === 'email_job' || opportunity.type === 'job_posting') {
     const { job, created } = await saveJob(opportunity);
     await persistMatches(profiles, job, 'job');
     if (created) await run.increment('jobs_saved', { by: 1 });
@@ -402,29 +409,70 @@ async function runDiscovery(runType = 'manual') {
 
   return withDiscoveryLock(async () => {
     const run = await createRun(runType);
+    const startedAt = Date.now();
     const seenUrls = new Set();
     let pagesProcessed = 0;
+    let pagesFetched = 0;
+    let queriesAttempted = 0;
     let stopReason = null;
     try {
-      const profiles = await loadProfiles();
+      const profiles = await loadDiscoveryProfiles();
+      if (profiles.length === 0) {
+        throw new AppError(409, 'DISCOVERY_TARGET_PROFILE_NOT_FOUND', 'The configured discovery user must have an active, verified profile before personalized discovery can run.');
+      }
       const runNumber = await DiscoveryRun.count();
       const queries = buildSearchQueries(profiles, settings.maxQueriesPerRun, Math.max(0, runNumber - 1));
-      for (const item of queries) {
+      console.info('[discovery][brave] Run started.', {
+        runId: run.id,
+        runType,
+        activeProfiles: profiles.length,
+        queriesPlanned: queries.length,
+        maxPagesPerQuery: settings.maxPagesPerQuery,
+        maxPagesToExtract: settings.maxPagesToExtractPerRun,
+      });
+      for (const [queryIndex, item] of queries.entries()) {
+        console.info('[discovery][brave] Search query started.', {
+          runId: run.id,
+          queryIndex: queryIndex + 1,
+          queriesPlanned: queries.length,
+        });
         for (let offset = 0; offset < settings.maxPagesPerQuery; offset += 1) {
           let resultPage;
           try {
+            console.info('[discovery][brave] Search page started.', {
+              runId: run.id,
+              queryIndex: queryIndex + 1,
+              pageIndex: offset + 1,
+            });
             resultPage = await searchWeb(item.query, {
               offset,
-                freshness: 'pw',
+              freshness: 'pw',
               reserveRequest: () => reserveApiRequest(run),
+            });
+            queriesAttempted += offset === 0 ? 1 : 0;
+            pagesFetched += 1;
+            console.info('[discovery][brave] Search page received.', {
+              runId: run.id,
+              queryIndex: queryIndex + 1,
+              pageIndex: offset + 1,
+              resultCount: resultPage.results.length,
+              moreResultsAvailable: resultPage.moreResultsAvailable,
             });
           } catch (error) {
             if (error?.code === 'DISCOVERY_RUN_LIMIT_REACHED' || error?.code === 'DISCOVERY_DAILY_LIMIT_REACHED') {
               stopReason = error.code;
+              console.warn('[discovery][brave] Search stopped by request budget.', { runId: run.id, code: stopReason });
               break;
             }
             if (error instanceof DiscoveryProviderError) {
               await run.update({ error_code: error.code });
+              console.warn('[discovery][brave] Search page failed.', {
+                runId: run.id,
+                queryIndex: queryIndex + 1,
+                pageIndex: offset + 1,
+                code: error.code,
+                retryable: error.retryable,
+              });
               if (error.retryable || error.code === 'BRAVE_AUTH_FAILED' || error.code === 'BRAVE_CREDIT_EXHAUSTED') {
                 stopReason = error.code;
                 break;
@@ -451,11 +499,30 @@ async function runDiscovery(runType = 'manual') {
             seenUrls.add(normalizedUrl);
             pagesProcessed += 1;
             await run.update({ pages_processed: pagesProcessed });
+            console.info('[discovery][brave] Approved page extraction started.', {
+              runId: run.id,
+              pageIndex: pagesProcessed,
+              pageLimit: settings.maxPagesToExtractPerRun,
+              sourceHost: sourceHostName,
+            });
             try {
-              await processOpportunity({ ...result, url: normalizedUrl }, profiles, run);
+              const opportunityType = await processOpportunity({ ...result, url: normalizedUrl }, profiles, run);
+              console.info('[discovery][brave] Approved page extraction completed.', {
+                runId: run.id,
+                pageIndex: pagesProcessed,
+                sourceHost: sourceHostName,
+                outcome: opportunityType || 'no-opportunity',
+              });
             } catch (error) {
               if (error instanceof OpportunityExtractionError) {
                 await run.update({ error_code: error.code });
+                console.warn('[discovery][brave] Approved page extraction failed.', {
+                  runId: run.id,
+                  pageIndex: pagesProcessed,
+                  sourceHost: sourceHostName,
+                  code: error.code,
+                  retryable: error.retryable,
+                });
                 if (error.retryable || error.code === 'OPENAI_AUTH_FAILED' || error.code === 'OPENAI_NOT_CONFIGURED') {
                   stopReason = error.code;
                   break;
@@ -475,24 +542,59 @@ async function runDiscovery(runType = 'manual') {
         pages_processed: pagesProcessed,
         finished_at: new Date(),
       });
+      console.info('[discovery][brave] Run completed.', {
+        runId: run.id,
+        status: stopReason ? 'partial' : 'succeeded',
+        stopReason,
+        queriesPlanned: queries.length,
+        queriesAttempted,
+        pagesFetched,
+        pagesProcessed,
+        durationMs: Date.now() - startedAt,
+      });
       return run.reload();
     } catch (error) {
       const code = typeof error?.code === 'string' && /^[A-Z0-9_]{2,64}$/.test(error.code) ? error.code : 'DISCOVERY_RUN_FAILED';
       await run.update({ status: 'failed', error_code: code, pages_processed: pagesProcessed, finished_at: new Date() }).catch(() => {});
+      console.error('[discovery][brave] Run failed.', {
+        runId: run.id,
+        code,
+        queriesAttempted,
+        pagesFetched,
+        pagesProcessed,
+        durationMs: Date.now() - startedAt,
+      });
       throw error;
     }
   });
 }
 
 async function getDiscoveryStatus() {
-  const latestRun = await DiscoveryRun.findOne({
-    order: [['created_at', 'DESC']],
-    attributes: ['id', 'run_type', 'status', 'api_requests', 'results_seen', 'pages_processed', 'jobs_saved', 'drives_saved', 'error_code', 'started_at', 'finished_at'],
-  });
-  const usage = await DiscoveryDailyUsage.findByPk(indiaToday(), { attributes: ['requests_used'] });
+  const [latestRun, usage, targetProfileCount] = await Promise.all([
+    DiscoveryRun.findOne({
+      order: [['created_at', 'DESC']],
+      attributes: ['id', 'run_type', 'status', 'api_requests', 'results_seen', 'pages_processed', 'jobs_saved', 'drives_saved', 'error_code', 'started_at', 'finished_at'],
+    }),
+    DiscoveryDailyUsage.findByPk(indiaToday(), { attributes: ['requests_used'] }),
+    UserProfile.count({
+      include: [{
+        model: User,
+        as: 'user',
+        required: true,
+        where: {
+          email: DISCOVERY_TARGET_PROFILE_EMAIL,
+          status: 'active',
+          email_verified_at: { [Op.not]: null },
+        },
+        attributes: [],
+      }],
+    }),
+  ]);
   return {
     enabled: settings.enabled,
+    targetProfileReady: targetProfileCount > 0,
     apiKeyConfigured: Boolean(settings.braveSearchApiKey),
+    joobleApiKeyConfigured: settings.joobleApiKeyConfigured,
     openAiConfigured: Boolean(aiSettings.openAiApiKey),
     storageRightsConfirmed: settings.storageRightsConfirmed,
     allowedSourceHostCount: settings.allowedSourceHosts.length,
@@ -509,6 +611,7 @@ module.exports = {
   assertDiscoveryConfigured,
   bravePersistenceConfigured,
   getDiscoveryStatus,
+  loadDiscoveryProfiles,
   loadProfiles,
   persistMatches,
   runDiscovery,

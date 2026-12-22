@@ -62,13 +62,15 @@ async function verifyDiscoverySchema() {
   const dailyUsageColumns = await queryInterface.describeTable('discovery_daily_usage');
   const runColumns = await queryInterface.describeTable('discovery_runs');
   const sourceColumns = await queryInterface.describeTable('discovery_sources');
+  const searchResultColumns = await queryInterface.describeTable('discovery_search_results');
+  const providerUsageColumns = await queryInterface.describeTable('discovery_provider_usage');
   const checkpointColumns = await queryInterface.describeTable('discovery_source_checkpoints');
   const observationColumns = await queryInterface.describeTable('job_observations');
   const duplicateColumns = await queryInterface.describeTable('job_duplicate_candidates');
   const requiredJobColumns = [
     'required_skills', 'preferred_skills', 'hr_email', 'email_application_evidence', 'application_method',
     'application_url', 'verification_status', 'field_evidence', 'source_urls', 'fingerprint',
-    'salary_text', 'joining_preference', 'experience_min_is_strict', 'experience_max_is_strict', 'last_seen_at', 'last_verified_at',
+    'salary_text', 'salary_min', 'salary_max', 'salary_currency', 'responsibilities', 'joining_preference', 'experience_min_is_strict', 'experience_max_is_strict', 'last_seen_at', 'last_verified_at',
     'posted_at_precision', 'first_seen_at', 'passing_years', 'graduation_years_are_strict',
     'risk_status', 'risk_flags', 'requisition_id',
   ];
@@ -84,15 +86,21 @@ async function verifyDiscoverySchema() {
     ...['draft_subject', 'draft_body', 'drafted_at', 'user_approved_at'].filter((column) => !applicationColumns[column]).map((column) => `applications.${column}`),
     ...['usage_date', 'requests_used'].filter((column) => !dailyUsageColumns[column]).map((column) => `discovery_daily_usage.${column}`),
     ...['status', 'api_requests', 'started_at', 'finished_at'].filter((column) => !runColumns[column]).map((column) => `discovery_runs.${column}`),
-    ...['source_type', 'source_key', 'company_name', 'board_identifier', 'permission_status', 'permission_reference', 'enabled', 'scan_interval_minutes', 'last_scanned_at', 'last_error_code']
+    ...['source_type', 'source_key', 'company_name', 'board_identifier', 'source_config', 'permission_status', 'permission_reference', 'discovery_origin', 'discovered_from_search_result_id', 'board_validation_status', 'board_validated_at', 'board_validation_code', 'enabled', 'scan_interval_minutes', 'request_limit_per_run', 'result_limit_per_run', 'retention_days', 'last_scanned_at', 'last_error_code']
       .filter((column) => !sourceColumns[column]).map((column) => `discovery_sources.${column}`),
+    ...['provider', 'result_url', 'result_type', 'board_candidate_processed_at', 'ingestion_status', 'ingestion_attempts', 'last_ingestion_error_code', 'last_ingestion_attempt_at', 'next_ingestion_at', 'ingested_at', 'canonical_job_id']
+      .filter((column) => !searchResultColumns[column]).map((column) => `discovery_search_results.${column}`),
+    ...['extract_request_count', 'extract_credits_used', 'extract_credits_reserved']
+      .filter((column) => !providerUsageColumns[column]).map((column) => `discovery_provider_usage.${column}`),
     ...['source_id', 'cursor', 'last_success_at', 'next_run_at', 'failure_count', 'last_error_code']
       .filter((column) => !checkpointColumns[column]).map((column) => `discovery_source_checkpoints.${column}`),
-    ...['job_id', 'source_id', 'source_job_id', 'source_url', 'first_seen_at', 'last_seen_at', 'source_posted_at', 'posted_at_precision', 'content_hash']
+    ...['job_id', 'source_id', 'source_kind', 'source_name', 'submitted_by_user_id', 'observation_key', 'source_job_id', 'source_url', 'first_seen_at', 'last_seen_at', 'source_posted_at', 'posted_at_precision', 'content_hash']
       .filter((column) => !observationColumns[column]).map((column) => `job_observations.${column}`),
     ...['job_a_id', 'job_b_id', 'similarity_score', 'reason', 'status', 'reviewed_by', 'reviewed_at']
       .filter((column) => !duplicateColumns[column]).map((column) => `job_duplicate_candidates.${column}`),
   ];
+  if (observationColumns.source_id && observationColumns.source_id.allowNull !== true) missing.push('job_observations.source_id must allow NULL for Tavily and user observations');
+  if (observationColumns.source_url && observationColumns.source_url.allowNull !== true) missing.push('job_observations.source_url must allow NULL for pasted user submissions');
   return missing;
 }
 
@@ -166,13 +174,13 @@ async function start() {
   try {
     const missingDiscoverySchema = await verifyDiscoverySchema();
     if (missingDiscoverySchema.length > 0) {
-      console.error(`Database discovery schema is incomplete. Apply all opportunity, multi-source discovery, and freshness/risk migrations first: ${missingDiscoverySchema.join(', ')}.`);
+      console.error(`Database discovery schema is incomplete. From the backend directory, run npm run db:migrate and restart the API. Missing or incompatible schema: ${missingDiscoverySchema.join(', ')}.`);
       await sequelize.close().catch(() => {});
       process.exitCode = 1;
       return null;
     }
   } catch {
-    console.error('Database discovery schema is unavailable. Apply the opportunity and multi-source discovery migrations after the core and resume migrations.');
+    console.error('Database discovery schema is unavailable. From the backend directory, run npm run db:migrate after the core and resume migrations, then restart the API.');
     await sequelize.close().catch(() => {});
     process.exitCode = 1;
     return null;

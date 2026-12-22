@@ -1,11 +1,23 @@
 'use strict';
 
 const express = require('express');
+const { rateLimit } = require('express-rate-limit');
 const requireAuth = require('../../middlewares/require-auth');
 const controller = require('./opportunity-controller');
+const { USER_IMPORT_RATE_LIMIT, USER_IMPORT_RATE_WINDOW_MS } = require('../../constants/discovery-constants');
 
 const jobsRouter = express.Router();
 jobsRouter.use(requireAuth);
+const importLimiter = rateLimit({
+  windowMs: USER_IMPORT_RATE_WINDOW_MS,
+  limit: USER_IMPORT_RATE_LIMIT,
+  keyGenerator: (request) => request.auth.user.id,
+  standardHeaders: 'draft-8',
+  legacyHeaders: false,
+  message: { error: { code: 'RATE_LIMITED', message: 'Too many job import requests. Try again later.' } },
+});
+jobsRouter.post('/import', importLimiter, controller.importJob);
+jobsRouter.get('/summary', controller.getOpportunitySummary);
 jobsRouter.get('/matches', controller.listJobs);
 jobsRouter.get('/', controller.listJobs);
 jobsRouter.get('/:jobId', controller.getJob);

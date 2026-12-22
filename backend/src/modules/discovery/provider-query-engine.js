@@ -12,8 +12,7 @@ function classifySearchResult(result, queryKind) {
   }
   const host = url.hostname.toLowerCase().replace(/^www\./, '');
   const pathAndTitle = `${url.pathname} ${result.title}`.toLowerCase();
-  if (host === 'boards.greenhouse.io' || host.endsWith('.greenhouse.io')
-      || host === 'jobs.lever.co' || host === 'jobs.ashbyhq.com') return 'ats_board';
+  if (['boards.greenhouse.io', 'job-boards.greenhouse.io', 'jobs.lever.co', 'jobs.eu.lever.co', 'jobs.ashbyhq.com'].includes(host)) return 'ats_board';
   if (/\/(?:careers?|jobs?|openings?|positions?|vacancies)(?:\/|$)/i.test(url.pathname)) return 'career_page';
   if (/\b(job|hiring|vacancy|developer|engineer|analyst|walk.in)\b/i.test(pathAndTitle)
       || ['email_job', 'walkin_drive', 'skill', 'experience', 'location', 'graduation_year'].includes(queryKind)) {
@@ -45,6 +44,7 @@ function createProviderQueryEngine({ router, repository, settings, now = () => n
     if (!['tavily', 'brave'].includes(providerName)) throw new TypeError('Unsupported discovery provider.');
     const provider = router.get(providerName);
     if (!provider || provider.configured === false) {
+      console.info('[discovery][provider] Search skipped because the provider is not configured.', { provider: providerName });
       return { status: 'skipped', code: `${providerName.toUpperCase()}_NOT_CONFIGURED`, queriesAttempted: 0, resultsSeen: 0 };
     }
     if (transientResults && providerName !== 'brave') {
@@ -57,14 +57,20 @@ function createProviderQueryEngine({ router, repository, settings, now = () => n
       await repository.getRunRotation(providerName),
       companySources,
     );
-    if (generated.length === 0) return { status: 'skipped', code: 'NO_SEARCH_QUERIES', queriesAttempted: 0, resultsSeen: 0 };
+    if (generated.length === 0) {
+      console.info('[discovery][provider] Search skipped because no queries were generated.', { provider: providerName });
+      return { status: 'skipped', code: 'NO_SEARCH_QUERIES', queriesAttempted: 0, resultsSeen: 0 };
+    }
     const hashes = generated.map((item) => queryHash(item.query));
     const history = await repository.findQueries(providerName, hashes);
     const due = rankQueries(generated, history, {
       now: now(),
       repeatAfterHours: settings.queryRepeatAfterHours,
     }).slice(0, settings.maxProviderQueriesPerRun);
-    if (due.length === 0) return { status: 'skipped', code: 'NO_DUE_QUERIES', queriesAttempted: 0, resultsSeen: 0 };
+    if (due.length === 0) {
+      console.info('[discovery][provider] Search skipped because every query is still on cooldown.', { provider: providerName, queriesGenerated: generated.length });
+      return { status: 'skipped', code: 'NO_DUE_QUERIES', queriesAttempted: 0, resultsSeen: 0 };
+    }
 
     let providerUsage = null;
     if (providerName === 'tavily') {
@@ -76,8 +82,17 @@ function createProviderQueryEngine({ router, repository, settings, now = () => n
     let failures = 0;
     let stopCode = null;
     const transient = [];
+    const startedAt = Date.now();
+    console.info('[discovery][provider] Search started.', {
+      provider: providerName,
+      queriesGenerated: generated.length,
+      queriesDue: due.length,
+      transientResults,
+    });
 
-    for (const query of due) {
+    for (let queryIndex = 0; queryIndex < due.length; queryIndex += 1) {
+      const query = due[queryIndex];
+      console.info('[discovery][provider] Query started.', { provider: providerName, queryNumber: queryIndex + 1, queryTotal: due.length, queryKind: query.kind });
       const estimate = estimatedCredits(providerName, { searchDepth: settings.tavilySearchDepth });
       const reservation = await repository.beginQuery({
         provider: providerName,
@@ -96,12 +111,17 @@ function createProviderQueryEngine({ router, repository, settings, now = () => n
       });
       if (!reservation.allowed) {
         stopCode = reservation.code;
-        console.warn('[discovery] Provider monthly budget or query cooldown stopped search:', providerName, reservation.code);
+        console.warn('[discovery][provider] Search stopped by budget or query cooldown.', { provider: providerName, queryNumber: queryIndex + 1, code: reservation.code });
         break;
       }
 
       let response;
       try {
+        console.info('[discovery][provider] Provider request started.', {
+          provider: providerName,
+          queryNumber: queryIndex + 1,
+          queryTotal: due.length,
+        });
         response = await router.search(providerName, query.query, {
           searchDepth: settings.tavilySearchDepth,
           maxResults: settings.tavilyResultsPerQuery,
@@ -120,7 +140,12 @@ function createProviderQueryEngine({ router, repository, settings, now = () => n
           retryAfter: new Date(now().getTime() + retryDelayMs(reservation.attemptCount, ambiguous)),
           at: now(),
         });
-        console.error('[discovery] Provider search failed:', providerName, typeof error?.code === 'string' ? error.code : 'SEARCH_PROVIDER_FAILED');
+        console.error('[discovery][provider] Query failed.', {
+          provider: providerName,
+          queryNumber: queryIndex + 1,
+          code: typeof error?.code === 'string' ? error.code : 'SEARCH_PROVIDER_FAILED',
+          retryable: ambiguous,
+        });
         if (!ambiguous) {
           stopCode = typeof error?.code === 'string' ? error.code : 'SEARCH_PROVIDER_FAILED';
           break;
@@ -159,6 +184,7 @@ function createProviderQueryEngine({ router, repository, settings, now = () => n
         break;
       }
 
+      const savedBeforeQuery = resultsSaved;
       try {
         if (providerName === 'tavily' && response.canPersistMetadata) {
           for (const result of response.results) {
@@ -190,12 +216,19 @@ function createProviderQueryEngine({ router, repository, settings, now = () => n
         console.error('[discovery] Search result metadata could not be saved:', providerName, stopCode);
         break;
       }
+      console.info('[discovery][provider] Query completed.', {
+        provider: providerName,
+        queryNumber: queryIndex + 1,
+        resultsSeen: response.results.length,
+        resultsSaved: resultsSaved - savedBeforeQuery,
+        creditsCharged: chargedCredits,
+      });
     }
 
     const status = failures && (queriesAttempted || resultsSeen)
       ? 'partial'
       : (failures ? 'failed' : (stopCode && queriesAttempted === 0 ? 'skipped' : (stopCode ? 'partial' : 'succeeded')));
-    return {
+    const result = {
       status,
       provider: providerName,
       queriesPlanned: generated.length,
@@ -207,6 +240,17 @@ function createProviderQueryEngine({ router, repository, settings, now = () => n
       stopCode,
       transientResults: transientResults ? transient : undefined,
     };
+    console.info('[discovery][provider] Search completed.', {
+      provider: providerName,
+      status,
+      queriesAttempted,
+      resultsSeen,
+      resultsSaved,
+      failures,
+      stopCode,
+      durationMs: Date.now() - startedAt,
+    });
+    return result;
   }
 
   return { run };

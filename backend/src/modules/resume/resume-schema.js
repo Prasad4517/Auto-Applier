@@ -91,6 +91,8 @@ const resumeExtractionSchema = z.object({
     issue_date: scalarField,
     expiration_date: scalarField,
   })),
+  preferred_roles: z.array(evidenceItemSchema).default([]),
+  preferred_locations: z.array(evidenceItemSchema).default([]),
   suggested_roles: z.array(suggestedRoleSchema),
 });
 

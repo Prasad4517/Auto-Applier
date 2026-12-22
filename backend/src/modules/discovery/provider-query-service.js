@@ -9,6 +9,9 @@ const { createTavilySearchProvider } = require('./providers/tavily-search-provid
 const { createSearchProviderRouter } = require('./search-provider-router');
 const { createProviderQueryRepository, usageMonth } = require('./provider-query-repository');
 const { createProviderQueryEngine } = require('./provider-query-engine');
+const { createAtsBoardDiscoveryService } = require('./ats-board-discovery');
+const { createSearchResultIngestionService } = require('./search-result-ingestion-service');
+const { DISCOVERY_TARGET_PROFILE_EMAIL } = require('../../constants/discovery-constants');
 
 const LOCK_NAME = 'auto_applier_provider_search_v1';
 
@@ -54,6 +57,8 @@ function createProviderQueryService({
   router = createDefaultRouter(),
   repository = createProviderQueryRepository(),
   querySettings = settings,
+  boardDiscovery = createAtsBoardDiscoveryService({ timeoutMs: querySettings.requestTimeoutMs }),
+  ingestionService = createSearchResultIngestionService({ settings: querySettings }),
   now = () => new Date(),
 } = {}) {
   const engine = createProviderQueryEngine({ router, repository, settings: querySettings, now });
@@ -71,6 +76,7 @@ function createProviderQueryService({
         where: {
           status: 'active',
           email_verified_at: { [Op.not]: null },
+          email: DISCOVERY_TARGET_PROFILE_EMAIL,
         },
         attributes: [],
       }],
@@ -80,7 +86,7 @@ function createProviderQueryService({
 
   async function runProviderSearch({ provider = 'tavily', transientResults = false, queryLimit = null } = {}) {
     if (!querySettings.enabled) {
-      throw new AppError(503, 'DISCOVERY_DISABLED', 'Discovery is disabled. Configure and enable it in backend/.env.');
+      throw new AppError(503, 'DISCOVERY_DISABLED', 'Discovery is disabled. Set DISCOVERY_ENABLED=true in backend/src/constants/discovery-constants.js and restart the backend.');
     }
     if (!querySettings.providerSearchEnabled) {
       throw new AppError(503, 'PROVIDER_SEARCH_DISABLED', 'Provider search is disabled. Enable it only after configuring provider budgets.');
@@ -114,6 +120,9 @@ function createProviderQueryService({
           limit: 100,
         }),
       ]);
+      if (profiles.length === 0) {
+        throw new AppError(409, 'DISCOVERY_TARGET_PROFILE_NOT_FOUND', 'The configured discovery user must have an active, verified profile before personalized provider search can run.');
+      }
       const recentSources = companySources.map((source) => {
         const ageMs = at.getTime() - new Date(source.created_at).getTime();
         const hasPermission = typeof source.permission_reference === 'string' && Boolean(source.permission_reference.trim());
@@ -123,13 +132,44 @@ function createProviderQueryService({
           is_new: ageMs >= 0 && ageMs <= 14 * 24 * 60 * 60 * 1000,
         };
       }).filter((source) => source && typeof source.company_name === 'string');
-      return createProviderQueryEngine({ router, repository, settings: runSettings, now }).run({
+      const result = await createProviderQueryEngine({ router, repository, settings: runSettings, now }).run({
         provider,
         profiles,
         companySources: recentSources,
         transientResults,
       });
+      if (provider === 'tavily' && !transientResults) {
+        try {
+          result.boardDiscovery = await boardDiscovery.discoverNewCandidates({
+            limit: querySettings.maxBoardCandidatesPerRun,
+          });
+        } catch (error) {
+          result.boardDiscovery = { status: 'failed', code: 'ATS_BOARD_CANDIDATE_PROCESSING_FAILED' };
+          if (result.status === 'succeeded') result.status = 'partial';
+          console.error('[discovery] ATS board candidate processing failed:', error?.code || error?.name || 'UNKNOWN_ERROR');
+        }
+        if (ingestionService.enabled) {
+          try {
+            result.jobIngestion = await ingestionService.processPendingResults({
+              limit: querySettings.tavilyExtractResultsPerRun,
+            });
+            if (result.jobIngestion.status === 'partial' && result.status === 'succeeded') result.status = 'partial';
+          } catch (error) {
+            result.jobIngestion = { status: 'failed', code: error?.code || 'SEARCH_RESULT_INGESTION_FAILED' };
+            if (result.status === 'succeeded') result.status = 'partial';
+            console.error('[discovery] Tavily result ingestion failed:', error?.code || error?.name || 'UNKNOWN_ERROR');
+          }
+        }
+      }
+      return result;
     });
+  }
+
+  async function runPendingTavilyIngestion() {
+    if (!querySettings.enabled || !querySettings.providerSearchEnabled || !querySettings.tavilyApiKey || !ingestionService.enabled) {
+      return { status: 'skipped', code: 'TAVILY_EXTRACT_DISABLED', requests: 0, resultsProcessed: 0, jobsSaved: 0 };
+    }
+    return withProviderSearchLock(async () => ingestionService.processPendingResults({ limit: querySettings.tavilyExtractResultsPerRun }));
   }
 
   async function getStatus() {
@@ -140,6 +180,9 @@ function createProviderQueryService({
         requestCount: row.request_count,
         creditsUsed: row.credits_used,
         creditsReserved: row.credits_reserved,
+        tavilyExtractRequests: row.extract_request_count || 0,
+        tavilyExtractCreditsUsed: row.extract_credits_used || 0,
+        tavilyExtractCreditsReserved: row.extract_credits_reserved || 0,
         providerReportedUsage: row.provider_reported_usage,
         providerReportedLimit: row.provider_reported_limit,
         accountReportedUsage: row.account_reported_usage,
@@ -152,6 +195,7 @@ function createProviderQueryService({
       configured: {
         tavily: Boolean(querySettings.tavilyApiKey),
         brave: Boolean(querySettings.braveSearchApiKey),
+        jooble: Boolean(querySettings.joobleApiKeyConfigured),
       },
       policy: {
         tavilyPersistentMetadata: true,
@@ -161,9 +205,13 @@ function createProviderQueryService({
         tavilyCreditSafetyReserve: querySettings.tavilyCreditSafetyReserve,
         tavilyMonthlyRequestBudget: querySettings.tavilyMonthlyRequestLimit,
         braveTransientMonthlyRequestBudget: querySettings.braveTransientMonthlyRequestLimit,
+        tavilyExtractEnabled: querySettings.tavilyExtractEnabled,
+        tavilyExtractMonthlyRequestBudget: querySettings.tavilyExtractMonthlyRequestLimit,
+        tavilyExtractMonthlyCreditBudget: querySettings.tavilyExtractMonthlyCreditLimit,
       },
       usageByProvider,
       normalizedTavilyResultsSaved: data.savedResults,
+      tavilyIngestionStatus: Object.fromEntries((data.ingestionStatus || []).map((row) => [row.ingestion_status, Number(row.count) || 0])),
       queryHistoryRecords: data.totalQueries,
       latestQuery: data.latestQuery ? {
         provider: data.latestQuery.provider,
@@ -174,7 +222,7 @@ function createProviderQueryService({
     };
   }
 
-  return { getStatus, loadSearchProfiles, runProviderSearch };
+  return { getStatus, loadSearchProfiles, runPendingTavilyIngestion, runProviderSearch };
 }
 
 const providerQueryService = createProviderQueryService();
@@ -185,11 +233,20 @@ function canRunTavilySearch() {
     && settings.tavilyMonthlyCreditLimit > settings.tavilyCreditSafetyReserve;
 }
 
+function canRunTavilyExtract() {
+  return settings.enabled && settings.providerSearchEnabled && settings.tavilyExtractEnabled
+    && Boolean(settings.tavilyApiKey)
+    && settings.tavilyExtractMonthlyRequestLimit > 0
+    && settings.tavilyExtractMonthlyCreditLimit > settings.tavilyCreditSafetyReserve;
+}
+
 module.exports = {
   canRunTavilySearch,
+  canRunTavilyExtract,
   createProviderQueryService,
   getProviderSearchStatus: providerQueryService.getStatus,
   loadSearchProfiles: providerQueryService.loadSearchProfiles,
+  runPendingTavilyIngestion: providerQueryService.runPendingTavilyIngestion,
   runProviderSearch: providerQueryService.runProviderSearch,
   usageMonth,
 };

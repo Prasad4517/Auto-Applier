@@ -3,6 +3,7 @@
 const AppError = require('../../errors/app-error');
 const settings = require('../../config/discovery-settings');
 const sourceRegistry = require('./source-registry-service');
+const atsBoardDiscovery = require('./ats-board-discovery');
 const duplicateReview = require('./duplicate-review-service');
 
 function requireAdmin(request) {
@@ -38,6 +39,15 @@ async function update(request, response, next) {
   }
 }
 
+async function validateBoard(request, response, next) {
+  try {
+    requireAdmin(request);
+    return response.status(200).json({ data: await atsBoardDiscovery.validateDiscoveredBoard(request.params.sourceId) });
+  } catch (error) {
+    return next(error);
+  }
+}
+
 async function duplicates(request, response, next) {
   try {
     requireAdmin(request);
@@ -57,4 +67,4 @@ async function reviewDuplicate(request, response, next) {
   }
 }
 
-module.exports = { create, duplicates, list, reviewDuplicate, update };
+module.exports = { create, duplicates, list, reviewDuplicate, update, validateBoard };

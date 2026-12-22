@@ -108,7 +108,9 @@ function createProviderQueryRepository() {
         if (provider === 'tavily') {
           const creditLimit = asCount(budget.monthlyCreditLimit);
           const reserve = asCount(budget.safetyReserve);
-          const localRemaining = Math.max(0, creditLimit - reserve - usage.credits_used - usage.credits_reserved);
+          const localRemaining = Math.max(0, creditLimit - reserve
+            - usage.credits_used - usage.credits_reserved
+            - (usage.extract_credits_used || 0) - (usage.extract_credits_reserved || 0));
           if (creditLimit === 0 || estimatedCredits > localRemaining) {
             return { allowed: false, code: 'TAVILY_LOCAL_CREDIT_BUDGET_EXHAUSTED' };
           }
@@ -228,14 +230,14 @@ function createProviderQueryRepository() {
     async saveTavilyResult({ result, queryHash, queryKind, at }) {
       const resultUrl = result?.url;
       const title = typeof result?.title === 'string' ? result.title.trim().slice(0, 500) : '';
-      if (!resultUrl || !title) return false;
+      if (!resultUrl || resultUrl.length > 2048 || !title) return false;
       let parsedUrl;
       try {
         parsedUrl = new URL(resultUrl);
       } catch {
         return false;
       }
-      if (isBlockedHost(parsedUrl.hostname) || parsedUrl.protocol !== 'https:') return false;
+      if (isBlockedHost(parsedUrl.hostname) || parsedUrl.protocol !== 'https:' || parsedUrl.username || parsedUrl.password) return false;
       const urlHash = hashUrl(resultUrl);
       let publishedAt = null;
       if (result.publishedAt) {
@@ -245,7 +247,7 @@ function createProviderQueryRepository() {
       const values = {
         provider: 'tavily',
         url_hash: urlHash,
-        result_url: resultUrl.slice(0, 2048),
+        result_url: resultUrl,
         title,
         source_host: result.sourceHost,
         result_type: classifySearchResult(result, queryKind),
@@ -264,13 +266,18 @@ function createProviderQueryRepository() {
     },
 
     async getStatus(at) {
-      const [usage, savedResults, totalQueries, latestQuery] = await Promise.all([
+      const [usage, savedResults, totalQueries, latestQuery, ingestionStatus] = await Promise.all([
         DiscoveryProviderUsage.findAll({ where: { usage_month: usageMonth(at) } }),
         DiscoverySearchResult.count(),
         DiscoverySearchQuery.count(),
         DiscoverySearchQuery.findOne({ order: [['last_executed_at', 'DESC']], attributes: ['provider', 'status', 'last_executed_at', 'last_error_code'] }),
+        DiscoverySearchResult.findAll({
+          attributes: ['ingestion_status', [sequelize.fn('COUNT', sequelize.col('id')), 'count']],
+          group: ['ingestion_status'],
+          raw: true,
+        }),
       ]);
-      return { usage, savedResults, totalQueries, latestQuery };
+      return { usage, savedResults, totalQueries, latestQuery, ingestionStatus };
     },
   };
 }

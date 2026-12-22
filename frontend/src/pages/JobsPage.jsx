@@ -1,6 +1,6 @@
 import { ArrowRight, BriefcaseBusiness, ChevronDown, ExternalLink, FileText, LoaderCircle, Mail, Search } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Link } from 'react-router-dom'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { Link, useSearchParams } from 'react-router-dom'
 import { discoveryApi } from '../api/discovery-api'
 import { useAuth } from '../auth/useAuth'
 import OpportunityFilters from '../components/OpportunityFilters'
@@ -9,7 +9,9 @@ import OpportunitySourceFooter from '../components/OpportunitySourceFooter'
 import SourceEvidenceDetails from '../components/SourceEvidenceDetails'
 import WorkspaceHeader from '../components/WorkspaceHeader'
 import WorkspaceSectionTabs from '../components/WorkspaceSectionTabs'
-import { formatShortDate, listText, locationLabel, matchLabel, safeHttpUrl, sourceLabel } from '../utils/opportunity-display'
+import { formatShortDate, listText, locationLabel, matchLabel, safeHttpUrl } from '../utils/opportunity-display'
+
+const DEFAULT_JOB_FILTERS = { match: 'all', experience: 'all', application: 'all', freshness: 'all', risk: 'all', location: 'all', source: 'all', sort: 'best' }
 
 function formatExperience(minimum, maximum) {
   const hasMinimum = Number.isInteger(minimum)
@@ -20,13 +22,6 @@ function formatExperience(minimum, maximum) {
   const max = hasMaximum ? years(maximum) : null
   if (min && max) return `${min} to ${max}`
   return min || `Up to ${max}`
-}
-
-function scoreMatchesFilter(score, filter) {
-  if (filter === 'strong') return score >= 75
-  if (filter === 'good') return score >= 50 && score < 75
-  if (filter === 'possible') return score < 50
-  return true
 }
 
 function matchDimensionLabel(dimension) {
@@ -44,25 +39,7 @@ function eligibilityLabel(match) {
   return matchLabel(match?.match_score)
 }
 
-function experienceMatchesFilter(job, filter) {
-  if (filter === 'all') return true
-  const ranges = { entry: [0, 12], early: [12, 36], mid: [36, 60], senior: [60, Number.POSITIVE_INFINITY] }
-  const range = ranges[filter]
-  if (!range) return true
-  const hasMinimum = Number.isInteger(job.experience_min_months)
-  const hasMaximum = Number.isInteger(job.experience_max_months)
-  if (!hasMinimum && !hasMaximum) return false
-  const minimum = hasMinimum ? job.experience_min_months : 0
-  const maximum = hasMaximum ? job.experience_max_months : Number.POSITIVE_INFINITY
-  return minimum <= range[1] && maximum >= range[0]
-}
-
-function timestamp(value) {
-  const parsed = value ? new Date(value).getTime() : 0
-  return Number.isFinite(parsed) ? parsed : 0
-}
-
-export default function JobsPage() {
+function JobsContent({ initialApplication }) {
   const { user, signOut } = useAuth()
   const requestId = useRef(0)
   const requestedPage = useRef(1)
@@ -72,16 +49,23 @@ export default function JobsPage() {
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
   const [signOutError, setSignOutError] = useState('')
-  const [filters, setFilters] = useState({ match: 'all', experience: 'all', application: 'all', freshness: 'all', risk: 'all', location: 'all', source: 'all', sort: 'best' })
+  const [filters, setFilters] = useState(() => ({ ...DEFAULT_JOB_FILTERS, application: initialApplication }))
+  const [importOpen, setImportOpen] = useState(false)
+  const [importMode, setImportMode] = useState('text')
+  const [importUrl, setImportUrl] = useState('')
+  const [importText, setImportText] = useState('')
+  const [importBusy, setImportBusy] = useState(false)
+  const [importMessage, setImportMessage] = useState('')
+  const [importError, setImportError] = useState('')
 
-  const load = useCallback(async (query = '', page = 1) => {
+  const load = useCallback(async (query = '', page = 1, selectedFilters = DEFAULT_JOB_FILTERS) => {
     const currentRequest = ++requestId.current
     requestedPage.current = page
     setLoading(true)
     setError('')
     setResult(null)
     try {
-      const nextResult = await discoveryApi.jobs({ q: query, applicationMethod: 'all', page, limit: 20 })
+      const nextResult = await discoveryApi.jobs({ q: query, ...selectedFilters, applicationMethod: selectedFilters.application, page, limit: 20 })
       if (currentRequest === requestId.current) setResult(nextResult)
     } catch (requestError) {
       if (currentRequest === requestId.current) setError(requestError.message || 'Could not load matched jobs.')
@@ -91,50 +75,62 @@ export default function JobsPage() {
   }, [])
 
   useEffect(() => {
-    const timer = window.setTimeout(() => { void load('') }, 0)
+    const initialFilters = { ...DEFAULT_JOB_FILTERS, application: initialApplication }
+    const timer = window.setTimeout(() => { void load('', 1, initialFilters) }, 0)
     return () => {
       window.clearTimeout(timer)
       requestId.current += 1
     }
-  }, [load])
+  }, [initialApplication, load])
 
-  const jobs = useMemo(() => Array.isArray(result?.jobs) ? result.jobs : [], [result])
-  const filterLocations = useMemo(() => [...new Set(jobs.map(locationLabel).filter((value) => value !== 'Location not listed'))].sort(), [jobs])
-  const filterSources = useMemo(() => [...new Set(jobs.map((job) => sourceLabel(job.source_url, job.source_name)))].sort(), [jobs])
-  const filteredJobs = useMemo(() => {
-    const filtered = jobs.filter((job) => {
-      if (filters.match !== 'all' && !scoreMatchesFilter(job.match?.match_score, filters.match)) return false
-      if (!experienceMatchesFilter(job, filters.experience)) return false
-      if (filters.application !== 'all' && job.application_method !== filters.application) return false
-      if (filters.freshness !== 'all' && job.freshness?.status !== filters.freshness) return false
-      if (filters.risk !== 'all' && job.risk_status !== filters.risk) return false
-      if (filters.location !== 'all' && locationLabel(job) !== filters.location) return false
-      if (filters.source !== 'all' && sourceLabel(job.source_url, job.source_name) !== filters.source) return false
-      return true
-    })
-    return filtered.sort((left, right) => filters.sort === 'best'
-      ? (right.match?.match_score ?? -1) - (left.match?.match_score ?? -1)
-      : timestamp(right.posted_at || right.created_at) - timestamp(left.posted_at || left.created_at))
-  }, [filters, jobs])
+  const jobs = Array.isArray(result?.jobs) ? result.jobs : []
+  const filteredJobs = jobs
+  const hasActiveFilters = submittedSearch.length > 0 || Object.entries(filters).some(([key, value]) => value !== (key === 'sort' ? 'best' : 'all'))
+  const filterLocations = result?.filterOptions?.locations || []
+  const filterSources = result?.filterOptions?.sources || []
 
   function updateFilter(key, value) {
-    setFilters((current) => ({ ...current, [key]: value }))
+    const next = { ...filters, [key]: value }
+    setFilters(next)
+    void load(submittedSearch, 1, next)
   }
 
   function resetFilters() {
-    setFilters({ match: 'all', experience: 'all', application: 'all', freshness: 'all', risk: 'all', location: 'all', source: 'all', sort: 'best' })
+    setFilters(DEFAULT_JOB_FILTERS)
+    void load(submittedSearch, 1, DEFAULT_JOB_FILTERS)
   }
 
   async function handleSearch(event) {
     event.preventDefault()
     const query = search.trim()
     setSubmittedSearch(query)
-    setFilters({ match: 'all', experience: 'all', application: 'all', freshness: 'all', risk: 'all', location: 'all', source: 'all', sort: 'best' })
-    await load(query, 1)
+    setFilters(DEFAULT_JOB_FILTERS)
+    await load(query, 1, DEFAULT_JOB_FILTERS)
   }
 
   async function handleSignOut() {
     try { await signOut() } catch (requestError) { setSignOutError(requestError.message) }
+  }
+
+  async function handleImport(event) {
+    event.preventDefault()
+    setImportBusy(true)
+    setImportError('')
+    setImportMessage('')
+    try {
+      const submitted = importMode === 'url' ? { url: importUrl.trim() } : { text: importText.trim() }
+      const response = await discoveryApi.importJob(submitted)
+      setImportMessage(response.review_required
+        ? 'Saved as unverified. It will not appear as a verified match; import a reviewed source URL when you have one.'
+        : 'Imported from the approved source and added to matching jobs.')
+      setImportUrl('')
+      setImportText('')
+      if (!response.review_required) await load(submittedSearch, 1, filters)
+    } catch (requestError) {
+      setImportError(requestError.message || 'Could not import this job post.')
+    } finally {
+      setImportBusy(false)
+    }
   }
 
   return (
@@ -147,24 +143,38 @@ export default function JobsPage() {
         </div>
         <WorkspaceSectionTabs label="Opportunity type" active="/jobs" items={[{ to: '/jobs', label: 'Job opportunities' }, { to: '/walk-in-drives', label: 'Walk-in drives' }]} />
 
+        <section className="job-import-panel" aria-labelledby="job-import-heading">
+          <div className="job-import-heading">
+            <div><h2 id="job-import-heading">Have a job post to add?</h2><p>Import an approved-source link or paste a post. Pasted text stays under review until it can be verified.</p></div>
+            <button className="secondary-button" type="button" aria-expanded={importOpen} aria-controls="job-import-form" onClick={() => { setImportOpen((open) => !open); setImportError(''); setImportMessage('') }}>{importOpen ? 'Close import' : 'Import a job post'}</button>
+          </div>
+          {importOpen && <form id="job-import-form" className="job-import-form" onSubmit={handleImport}>
+            <label className="profile-field"><span>Import method</span><select value={importMode} disabled={importBusy} onChange={(event) => { setImportMode(event.target.value); setImportError(''); setImportMessage('') }}><option value="text">Paste job post text</option><option value="url">Approved source URL</option></select></label>
+            {importMode === 'url' ? <label className="profile-field"><span>Job post URL</span><input type="url" required maxLength={2048} placeholder="https://approved.example/careers/job" value={importUrl} disabled={importBusy} onChange={(event) => setImportUrl(event.target.value)} /></label> : <label className="profile-field"><span>Job post text</span><textarea required minLength={80} maxLength={100000} rows={7} placeholder="Paste the job title, employer, description, and application instructions." value={importText} disabled={importBusy} onChange={(event) => setImportText(event.target.value)} /></label>}
+            {importError && <p className="job-import-feedback job-import-feedback--error" role="alert">{importError}</p>}
+            {importMessage && <p className="job-import-feedback" role="status">{importMessage}</p>}
+            <div className="job-import-actions"><button className="primary-button" type="submit" disabled={importBusy}>{importBusy ? <LoaderCircle size={15} className="spin" /> : null}{importBusy ? 'Importing…' : 'Submit job post'}</button></div>
+          </form>}
+        </section>
+
         <form className="opportunity-search" onSubmit={handleSearch} role="search">
           <Search size={17} aria-hidden="true" />
           <input aria-label="Search jobs" placeholder="Search role, company, or location" value={search} onChange={(event) => setSearch(event.target.value)} />
           <button className="secondary-button" type="submit" disabled={loading}>{loading ? <LoaderCircle size={15} className="spin" /> : null}Search</button>
         </form>
 
-        {!loading && jobs.length > 0 && <OpportunityFilters mode="jobs" values={filters} onChange={updateFilter} onReset={resetFilters} resultsCount={filteredJobs.length} locations={filterLocations} sources={filterSources} />}
+        {!loading && <OpportunityFilters mode="jobs" values={filters} onChange={updateFilter} onReset={resetFilters} resultsCount={result?.total || 0} locations={filterLocations} sources={filterSources} />}
 
         {loading ? (
           <div className="opportunity-skeleton-list" aria-label="Loading matched jobs" aria-busy="true"><span /><span /><span /></div>
         ) : error && jobs.length === 0 ? (
-          <div className="opportunity-empty"><BriefcaseBusiness size={24} /><h2>Jobs could not be loaded</h2><p>Retry the search to check for current matching opportunities.</p><button className="secondary-button" type="button" onClick={() => load(submittedSearch, requestedPage.current)}>Retry search</button></div>
+          <div className="opportunity-empty"><BriefcaseBusiness size={24} /><h2>Jobs could not be loaded</h2><p>Retry the search to check for current matching opportunities.</p><button className="secondary-button" type="button" onClick={() => load(submittedSearch, requestedPage.current, filters)}>Retry search</button></div>
         ) : result?.profileRequired ? (
           <div className="opportunity-empty"><FileText size={24} /><h2>Confirm your candidate profile first</h2><p>Job matching uses confirmed skills, work history, experience and preferred locations.</p><Link className="primary-button" to="/resume">Review your resume <ArrowRight size={15} /></Link></div>
         ) : jobs.length === 0 ? (
-          result?.total > 0 ? <div className="opportunity-empty"><Search size={24} /><h2>No qualifying jobs on this page</h2><p>These source records did not meet your current profile match threshold. Check another result page or update your profile.</p><Link className="secondary-button" to="/profile">Review matching profile <ArrowRight size={15} /></Link></div> : <div className="opportunity-empty"><BriefcaseBusiness size={24} /><h2>No matching jobs yet</h2><p>Discovery adds email applications and employer career portal listings as permitted sources are scanned.</p><Link className="secondary-button" to="/walk-in-drives">Browse walk-in drives <ArrowRight size={15} /></Link></div>
+          result?.total > 0 ? <div className="opportunity-empty"><Search size={24} /><h2>No qualifying jobs on this page</h2><p>These source records did not meet your current profile match threshold. Check another result page or update your profile.</p><Link className="secondary-button" to="/profile">Review matching profile <ArrowRight size={15} /></Link></div> : hasActiveFilters ? <div className="opportunity-empty"><Search size={24} /><h2>No jobs match this search</h2><p>Try a different search or clear filters to see other matching jobs.</p><button className="secondary-button" type="button" onClick={() => { setSearch(''); setSubmittedSearch(''); setFilters(DEFAULT_JOB_FILTERS); void load('', 1, DEFAULT_JOB_FILTERS) }}>Clear search and filters</button></div> : <div className="opportunity-empty"><BriefcaseBusiness size={24} /><h2>No matching jobs yet</h2><p>Discovery adds email applications and employer career portal listings as permitted sources are scanned.</p><Link className="secondary-button" to="/walk-in-drives">Browse walk-in drives <ArrowRight size={15} /></Link></div>
         ) : filteredJobs.length === 0 ? (
-          <div className="opportunity-empty"><Search size={24} /><h2>No jobs on this page match these filters</h2><p>Clear the filters or check another result page.</p><button className="secondary-button" type="button" onClick={resetFilters}>Clear filters</button></div>
+          <div className="opportunity-empty"><Search size={24} /><h2>No jobs match these filters</h2><p>Clear the filters or try a different search.</p><button className="secondary-button" type="button" onClick={resetFilters}>Clear filters</button></div>
         ) : (
           <div className="opportunity-list">
             {filteredJobs.map((job) => {
@@ -237,8 +247,15 @@ export default function JobsPage() {
             })}
           </div>
         )}
-        {!loading && result && !result.profileRequired && <OpportunityPagination page={result.page} limit={result.limit} total={result.total} loading={loading} onPageChange={(page) => load(submittedSearch, page)} />}
+        {!loading && result && !result.profileRequired && <OpportunityPagination page={result.page} limit={result.limit} total={result.total} loading={loading} onPageChange={(page) => load(submittedSearch, page, filters)} />}
       </div>
     </main>
   )
+}
+
+export default function JobsPage() {
+  const [searchParams] = useSearchParams()
+  const requestedApplication = searchParams.get('application')
+  const initialApplication = requestedApplication === 'email' || requestedApplication === 'website' ? requestedApplication : 'all'
+  return <JobsContent key={initialApplication} initialApplication={initialApplication} />
 }

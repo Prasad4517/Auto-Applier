@@ -2,6 +2,7 @@
 
 const path = require('node:path');
 const dotenv = require('dotenv');
+const { DISCOVERY_ENABLED } = require('../constants/discovery-constants');
 
 dotenv.config({ path: path.resolve(__dirname, '../../.env') });
 
@@ -52,7 +53,7 @@ function getDatabaseSettings() {
   if (pool.min > pool.max) {
     throw new Error('DB_POOL_MIN must not be greater than DB_POOL_MAX.');
   }
-  if (process.env.DISCOVERY_ENABLED === 'true' && pool.max < 2) {
+  if (DISCOVERY_ENABLED && pool.max < 2) {
     throw new Error('DB_POOL_MAX must be at least 2 while discovery is enabled because discovery holds a MariaDB advisory lock during the run.');
   }
 

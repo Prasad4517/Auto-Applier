@@ -504,7 +504,7 @@ Important: Your search engine must not exclude jobs merely because a job descrip
 11. Implementation phases from here
 Based on your supplied implementation report, Phases 0–5 have been developed. I would now organize the remaining discovery work into the following phases.
 
-Do not start with Outlook integration. Your biggest product gap is still discovering and ingesting enough jobs.
+Keep Phase 7 focused on asking users to connect Gmail. The current discovery work closes the larger job-ingestion gap first.
 Remaining implementation roadmap
 1. Phase 6A — Provider integration and intelligent query engine
    Start here
@@ -555,12 +555,13 @@ Remaining implementation roadmap
    - Optimize query templates based on actual results.
    - Build an admin discovery dashboard.
    Deliverable: Measurable discovery coverage and continuous improvement.
-7. Phase 7 — Outlook and other mailbox integrations
-   - Microsoft Graph delegated OAuth.
-   - Outlook send-only permission.
-   - Reuse the existing consent and outbox architecture.
-   - Add provider-specific delivery tracking.
-   Deliverable: Additional candidate mailbox providers.
+7. Phase 7 — Gmail integration for users
+   - Ask each user to connect Gmail using the existing send-only OAuth flow.
+   - Reuse the existing versioned consent, encrypted token, and durable outbox controls.
+   - Explain that connecting Gmail and opting into automatic applications are separate choices.
+   - Show per-user Gmail connection and automatic-send permission state on the Applications page, with a direct link to the existing Email access Settings panel.
+   - Keep connect, pause, resume, withdraw, and disconnect actions in the existing Settings controls.
+   Deliverable: Users can connect their Gmail account under the existing least-privilege and consent controls.
 
 12. What I would implement first
 Recommended immediate task

@@ -1,5 +1,5 @@
 import { ArrowRight, CalendarDays, ExternalLink, MapPin, Search, Users } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { discoveryApi } from '../api/discovery-api'
 import { useAuth } from '../auth/useAuth'
@@ -11,10 +11,7 @@ import WorkspaceHeader from '../components/WorkspaceHeader'
 import WorkspaceSectionTabs from '../components/WorkspaceSectionTabs'
 import { listText, locationLabel, safeHttpUrl, walkinDateInfo } from '../utils/opportunity-display'
 
-function timestamp(value) {
-  const parsed = value ? new Date(value).getTime() : 0
-  return Number.isFinite(parsed) ? parsed : 0
-}
+const DEFAULT_DRIVE_FILTERS = { verification: 'all', location: 'all', sort: 'soonest' }
 
 function dateStatus(daysLeft) {
   if (daysLeft === null) return 'Date not confirmed'
@@ -59,21 +56,23 @@ export default function WalkinDrivesPage() {
   const [loading, setLoading] = useState(true)
   const [profileRequired, setProfileRequired] = useState(false)
   const [pagination, setPagination] = useState({ page: 1, limit: 30, total: 0 })
+  const [filterLocations, setFilterLocations] = useState([])
   const [signOutError, setSignOutError] = useState('')
-  const [filters, setFilters] = useState({ verification: 'all', location: 'all', sort: 'soonest' })
+  const [filters, setFilters] = useState(DEFAULT_DRIVE_FILTERS)
 
-  const load = useCallback(async (query = '', page = 1) => {
+  const load = useCallback(async (query = '', page = 1, selectedFilters = DEFAULT_DRIVE_FILTERS) => {
     const currentRequest = ++requestId.current
     setLoading(true)
     setError('')
     setDrives([])
     setProfileRequired(false)
     try {
-      const result = await discoveryApi.walkinDrives({ q: query, page, limit: 30 })
+      const result = await discoveryApi.walkinDrives({ q: query, ...selectedFilters, page, limit: 30 })
       if (currentRequest !== requestId.current) return
       setDrives(Array.isArray(result?.drives) ? result.drives : [])
       setProfileRequired(Boolean(result?.profileRequired))
       setPagination({ page: result?.page || page, limit: result?.limit || 30, total: result?.total || 0 })
+      setFilterLocations(Array.isArray(result?.filterOptions?.locations) ? result.filterOptions.locations : [])
     } catch (requestError) {
       if (currentRequest === requestId.current) setError(requestError.message || 'Could not load walk-in drives.')
     } finally {
@@ -82,39 +81,32 @@ export default function WalkinDrivesPage() {
   }, [])
 
   useEffect(() => {
-    const timer = window.setTimeout(() => { void load('') }, 0)
+    const timer = window.setTimeout(() => { void load('', 1, DEFAULT_DRIVE_FILTERS) }, 0)
     return () => {
       window.clearTimeout(timer)
       requestId.current += 1
     }
   }, [load])
 
-  const filterLocations = useMemo(() => [...new Set(drives.map(locationLabel).filter((value) => value !== 'Location not listed'))].sort(), [drives])
-  const filteredDrives = useMemo(() => {
-    const filtered = drives.filter((drive) => {
-      if (filters.verification === 'verified' && drive.verification_status !== 'verified_from_source') return false
-      if (filters.location !== 'all' && locationLabel(drive) !== filters.location) return false
-      return true
-    })
-    return filtered.sort((left, right) => filters.sort === 'soonest'
-      ? (timestamp(left.drive_date) || Number.MAX_SAFE_INTEGER) - (timestamp(right.drive_date) || Number.MAX_SAFE_INTEGER)
-      : timestamp(right.posted_at || right.created_at) - timestamp(left.posted_at || left.created_at))
-  }, [drives, filters])
+  const filteredDrives = drives
 
   function updateFilter(key, value) {
-    setFilters((current) => ({ ...current, [key]: value }))
+    const next = { ...filters, [key]: value }
+    setFilters(next)
+    void load(submittedSearch, 1, next)
   }
 
   function resetFilters() {
-    setFilters({ verification: 'all', location: 'all', sort: 'soonest' })
+    setFilters(DEFAULT_DRIVE_FILTERS)
+    void load(submittedSearch, 1, DEFAULT_DRIVE_FILTERS)
   }
 
   async function handleSearch(event) {
     event.preventDefault()
     const query = search.trim()
     setSubmittedSearch(query)
-    resetFilters()
-    await load(query, 1)
+    setFilters(DEFAULT_DRIVE_FILTERS)
+    await load(query, 1, DEFAULT_DRIVE_FILTERS)
   }
 
   async function handleSignOut() {
@@ -141,18 +133,16 @@ export default function WalkinDrivesPage() {
           <button className="secondary-button" type="submit" disabled={loading}>{loading ? 'Searching...' : 'Search'}</button>
         </form>
 
-        {!loading && drives.length > 0 && <OpportunityFilters mode="drives" values={filters} onChange={updateFilter} onReset={resetFilters} resultsCount={filteredDrives.length} locations={filterLocations} />}
+        {!loading && <OpportunityFilters mode="drives" values={filters} onChange={updateFilter} onReset={resetFilters} resultsCount={pagination.total} locations={filterLocations} />}
 
         {loading ? (
           <div className="opportunity-skeleton-list" aria-label="Loading walk-in drives" aria-busy="true"><span /><span /><span /></div>
         ) : error ? (
-          <div className="opportunity-empty"><CalendarDays size={24} /><h2>Walk-in drives could not be loaded</h2><p>Retry the search to check for current drive information.</p><button className="secondary-button" type="button" onClick={() => load(submittedSearch, pagination.page)}>Retry search</button></div>
+          <div className="opportunity-empty"><CalendarDays size={24} /><h2>Walk-in drives could not be loaded</h2><p>Retry the search to check for current drive information.</p><button className="secondary-button" type="button" onClick={() => load(submittedSearch, pagination.page, filters)}>Retry search</button></div>
         ) : profileRequired ? (
           <div className="opportunity-empty"><Users size={24} /><h2>Add your confirmed candidate profile</h2><p>We use your confirmed details to find relevant drives. Potentially useful experience mismatches remain visible with their conditions.</p><Link className="primary-button" to="/resume">Review your resume <ArrowRight size={15} /></Link></div>
         ) : drives.length === 0 ? (
-          pagination.total > 0 ? <div className="opportunity-empty"><Search size={24} /><h2>No qualifying drives on this page</h2><p>These source records did not meet your current profile match threshold. Check another result page or update your profile.</p><Link className="secondary-button" to="/profile">Review matching profile <ArrowRight size={15} /></Link></div> : <div className="opportunity-empty"><CalendarDays size={24} /><h2>No upcoming drives found</h2><p>Drive notices include the original source and show when the date or venue needs confirmation.</p><Link className="secondary-button" to="/jobs">Browse job opportunities <ArrowRight size={15} /></Link></div>
-        ) : filteredDrives.length === 0 ? (
-          <div className="opportunity-empty"><Search size={24} /><h2>No drives on this page match these filters</h2><p>Clear the filters or check another result page.</p><button className="secondary-button" type="button" onClick={resetFilters}>Clear filters</button></div>
+          <div className="opportunity-empty"><CalendarDays size={24} /><h2>No matching drives found</h2><p>Discovery adds drive notices when an authorized source is scanned.</p><Link className="secondary-button" to="/jobs">Browse job opportunities <ArrowRight size={15} /></Link></div>
         ) : (
           <div className="opportunity-list">
             {filteredDrives.map((drive) => {
@@ -234,7 +224,7 @@ export default function WalkinDrivesPage() {
             })}
           </div>
         )}
-        {!loading && !error && !profileRequired && <OpportunityPagination page={pagination.page} limit={pagination.limit} total={pagination.total} loading={loading} onPageChange={(page) => load(submittedSearch, page)} />}
+        {!loading && !error && !profileRequired && <OpportunityPagination page={pagination.page} limit={pagination.limit} total={pagination.total} loading={loading} onPageChange={(page) => load(submittedSearch, page, filters)} />}
       </div>
     </main>
   )

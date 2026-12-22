@@ -3,6 +3,7 @@
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const { resolveBraveSearchApiKey } = require('../src/config/brave-api-key');
+const { resolveTavilySearchApiKey } = require('../src/config/tavily-api-key');
 const { buildSearchQueries } = require('../src/modules/discovery/search-query-generator');
 const { calculateMatch } = require('../src/modules/discovery/matching-service');
 const { validateExtraction } = require('../src/modules/discovery/opportunity-validator');
@@ -71,6 +72,12 @@ test('Brave key resolution prefers the canonical name and ignores blank values',
   assert.equal(resolveBraveSearchApiKey({ BRAVE_SEARCH_API_KEY: '  ', BRAVE_API_KEY: 'old-key' }), 'old-key');
   assert.equal(resolveBraveSearchApiKey({ BRAVE_SEARCH_API: 'legacy-key' }), 'legacy-key');
   assert.equal(resolveBraveSearchApiKey({}), '');
+});
+
+test('Tavily key resolution prefers TAVILY_API_KEY and accepts the existing TVLY name', () => {
+  assert.equal(resolveTavilySearchApiKey({ TAVILY_API_KEY: ' primary ', TVLY_SEARCH_API_KEY: 'legacy' }), 'primary');
+  assert.equal(resolveTavilySearchApiKey({ TAVILY_API_KEY: '  ', TVLY_SEARCH_API_KEY: 'existing-key' }), 'existing-key');
+  assert.equal(resolveTavilySearchApiKey({}), '');
 });
 
 test('resume skills and experience bands contribute safe discovery queries', () => {

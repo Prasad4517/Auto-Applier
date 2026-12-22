@@ -1,19 +1,15 @@
-import { ArrowRight, Bell, BriefcaseBusiness, CalendarDays, Check, FileText, LoaderCircle, Mail, Search, Settings, Sparkles, UserRound } from 'lucide-react'
+import { ArrowRight, Bell, BriefcaseBusiness, Check, FileText, LoaderCircle, Mail, Search, Sparkles, UserRound } from 'lucide-react'
 import { useEffect, useState } from 'react'
-import { Link } from 'react-router-dom'
+import { Link, useNavigate } from 'react-router-dom'
 import { discoveryApi } from '../api/discovery-api'
+import { mailboxApi } from '../api/mailbox-api'
 import { useAuth } from '../auth/useAuth'
+import DashboardFeatureGuide from '../components/DashboardFeatureGuide'
+import ResumeUploadCard from '../components/ResumeUploadCard'
 import WorkspaceHeader from '../components/WorkspaceHeader'
 import { resumeApi } from '../api/resume-api'
-
-const SHORTCUTS = [
-  { to: '/jobs', label: 'Matched jobs', detail: 'Email and career portal roles', icon: Search },
-  { to: '/walk-in-drives', label: 'Walk-in drives', detail: 'Interviews and off-campus', icon: CalendarDays },
-  { to: '/applications', label: 'Applications', detail: 'Recorded application history', icon: Mail },
-  { to: '/notifications', label: 'Notifications', detail: 'Recent opportunity alerts', icon: Bell },
-  { to: '/profile', label: 'Candidate profile', detail: 'Skills and preferences', icon: UserRound },
-  { to: '/settings', label: 'Settings', detail: 'Alerts and discovery', icon: Settings },
-]
+import { OPPORTUNITY_SUMMARY_CARDS } from '../constants/discovery-constants'
+import { GMAIL_CONNECTION_STATES, GMAIL_SETTINGS_URL, GMAIL_STATUS_POLL_INTERVAL_MS } from '../constants/mailbox-constants'
 
 function relativeTime(value) {
   const date = new Date(value)
@@ -23,6 +19,10 @@ function relativeTime(value) {
   if (elapsed < 60 * 60_000) return `${Math.floor(elapsed / 60_000)}m ago`
   if (elapsed < 24 * 60 * 60_000) return `${Math.floor(elapsed / (60 * 60_000))}h ago`
   return new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric' }).format(date)
+}
+
+function isNonNegativeCount(value) {
+  return Number.isSafeInteger(value) && value >= 0
 }
 
 function nextAction(snapshot) {
@@ -110,21 +110,26 @@ function nextAction(snapshot) {
 
 export default function DashboardPage() {
   const { user, signOut } = useAuth()
+  const navigate = useNavigate()
   const [signOutError, setSignOutError] = useState('')
   const [signingOut, setSigningOut] = useState(false)
+  const [resumeUploading, setResumeUploading] = useState(false)
+  const [resumeUploadError, setResumeUploadError] = useState('')
   const [reloadKey, setReloadKey] = useState(0)
   const [loading, setLoading] = useState(true)
-  const [snapshot, setSnapshot] = useState({ resumes: null, profile: null, notifications: null })
+  const [snapshot, setSnapshot] = useState({ resumes: null, profile: null, notifications: null, opportunitySummary: null })
+  const [gmailConnection, setGmailConnection] = useState({ loading: true, state: null, email: null })
   const [loadErrors, setLoadErrors] = useState([])
   const firstName = user?.name?.trim().split(/\s+/)[0] || 'there'
 
   useEffect(() => {
     let mounted = true
     async function loadDashboard() {
-      const [resumeResult, profileResult, notificationResult] = await Promise.allSettled([
+      const [resumeResult, profileResult, notificationResult, summaryResult] = await Promise.allSettled([
         resumeApi.list(),
         resumeApi.getProfile(),
         discoveryApi.notifications(),
+        discoveryApi.opportunitySummary(),
       ])
       if (!mounted) return
 
@@ -138,10 +143,19 @@ export default function DashboardPage() {
       const notifications = notificationResult.status === 'fulfilled' && Array.isArray(notificationResult.value)
         ? notificationResult.value
         : null
+      const opportunitySummary = summaryResult.status === 'fulfilled'
+        && summaryResult.value
+        && isNonNegativeCount(summaryResult.value.jobs?.total)
+        && isNonNegativeCount(summaryResult.value.jobs?.email)
+        && isNonNegativeCount(summaryResult.value.jobs?.website)
+        && isNonNegativeCount(summaryResult.value.walkinDrives?.total)
+        ? summaryResult.value
+        : null
       if (resumeResult.status === 'rejected' || (resumeResult.status === 'fulfilled' && resumes === null)) errors.push('Resume status could not be loaded.')
       if (profileResult.status === 'rejected' || (profileResult.status === 'fulfilled' && profile === null)) errors.push('Candidate profile status could not be loaded.')
       if (notificationResult.status === 'rejected' || (notificationResult.status === 'fulfilled' && notifications === null)) errors.push('Recent notifications could not be loaded.')
-      setSnapshot({ resumes, profile, notifications })
+      if (summaryResult.status === 'rejected' || opportunitySummary === null) errors.push('Matched opportunity counts could not be loaded.')
+      setSnapshot({ resumes, profile, notifications, opportunitySummary })
       setLoadErrors(errors)
       setLoading(false)
     }
@@ -150,10 +164,48 @@ export default function DashboardPage() {
     return () => { mounted = false }
   }, [reloadKey])
 
+  useEffect(() => {
+    let mounted = true
+    let requestVersion = 0
+    async function refreshGmailConnection() {
+      const currentRequest = ++requestVersion
+      try {
+        const result = await mailboxApi.status()
+        if (!mounted || currentRequest !== requestVersion) return
+        setGmailConnection({
+          loading: false,
+          state: result?.connection?.state || 'disconnected',
+          email: result?.connection?.email || null,
+        })
+      } catch {
+        if (mounted && currentRequest === requestVersion) setGmailConnection({ loading: false, state: 'unknown', email: null })
+      }
+    }
+
+    void refreshGmailConnection()
+    const timer = window.setInterval(() => { void refreshGmailConnection() }, GMAIL_STATUS_POLL_INTERVAL_MS)
+    window.addEventListener('focus', refreshGmailConnection)
+    return () => {
+      mounted = false
+      requestVersion += 1
+      window.clearInterval(timer)
+      window.removeEventListener('focus', refreshGmailConnection)
+    }
+  }, [])
+
   async function handleSignOut() {
+    if (resumeUploading) {
+      setSignOutError('Wait for the resume upload to finish before signing out.')
+      return
+    }
     setSigningOut(true)
     setSignOutError('')
     try { await signOut() } catch (error) { setSignOutError(error.message) } finally { setSigningOut(false) }
+  }
+
+  function handleResumeUploaded(resume) {
+    setResumeUploadError('')
+    navigate('/resume', { state: resume?.id ? { resumeId: resume.id } : undefined })
   }
 
   function retryDashboard() {
@@ -164,29 +216,69 @@ export default function DashboardPage() {
 
   const action = nextAction(snapshot)
   const ActionIcon = action.icon
-  const hasUploadedResume = snapshot.resumes?.length > 0
-  const resumeReviewed = snapshot.resumes?.some((resume) => resume.status === 'completed') || false
+  const hasUploadedResume = Array.isArray(snapshot.resumes) && snapshot.resumes.length > 0
+  const showDashboardResumeUpload = !loading && Array.isArray(snapshot.resumes) && snapshot.resumes.length === 0
+  const activeResume = snapshot.resumes?.find((resume) => resume.isPrimary) || snapshot.resumes?.[0] || null
+  const resumeReviewed = activeResume?.status === 'completed'
+  const profileExists = snapshot.profile?.exists === true
+  const gmailConnected = gmailConnection.state === GMAIL_CONNECTION_STATES.CONNECTED
+  const gmailStatusText = gmailConnection.loading ? 'Checking connection'
+    : gmailConnection.state === 'unknown' ? 'Status unavailable'
+      : gmailConnected ? 'Connected' : gmailConnection.state === GMAIL_CONNECTION_STATES.REAUTH_REQUIRED ? 'Reconnect required' : 'Not connected'
+  const gmailDetailText = gmailConnection.loading ? 'Checking your Gmail connection…'
+    : gmailConnection.state === 'unknown' ? 'Could not check Gmail right now. Open settings to retry.'
+      : gmailConnected ? gmailConnection.email || 'Your Gmail account is ready.' : 'Connect Gmail in settings when you are ready.'
   const checklist = [
-    { label: 'Resume uploaded', complete: hasUploadedResume, unavailable: snapshot.resumes === null && !loading, loading: snapshot.resumes === null && loading },
-    { label: 'Resume reviewed', complete: resumeReviewed, unavailable: snapshot.resumes === null && !loading, loading: snapshot.resumes === null && loading },
-    { label: 'Candidate profile saved', complete: Boolean(snapshot.profile?.exists), unavailable: snapshot.profile === null && !loading, loading: snapshot.profile === null && loading },
-    { label: 'Email verified', complete: Boolean(user?.emailVerified), unavailable: false },
+    {
+      label: 'Resume uploaded',
+      detail: hasUploadedResume ? 'Your resume is on file.' : 'Upload a resume to start profile extraction.',
+      complete: hasUploadedResume,
+      unavailable: snapshot.resumes === null && !loading,
+      loading: snapshot.resumes === null && loading,
+      to: '/resume',
+    },
+    {
+      label: 'Resume reviewed',
+      detail: activeResume?.status === 'review_required' ? 'Review and confirm the extracted details.'
+        : activeResume?.status === 'processing' || activeResume?.status === 'pending' ? 'Your resume is being parsed.'
+          : activeResume?.status === 'failed' ? 'Open the resume page to retry processing.'
+            : resumeReviewed ? 'Your resume details have been confirmed.' : 'Check extracted details before matching.',
+      complete: resumeReviewed,
+      unavailable: snapshot.resumes === null && !loading,
+      loading: snapshot.resumes === null && loading,
+      to: '/resume',
+    },
+    {
+      label: 'Candidate profile saved',
+      detail: profileExists ? 'Confirmed profile details power your matches.' : 'Review or add your profile details.',
+      complete: profileExists,
+      unavailable: snapshot.profile === null && !loading,
+      loading: snapshot.profile === null && loading,
+      to: '/profile',
+    },
+    {
+      label: 'Email verified',
+      detail: user?.emailVerified ? 'Your account email is verified.' : 'Verify your account email to finish setup.',
+      complete: Boolean(user?.emailVerified),
+      unavailable: false,
+    },
   ]
+  const setupCompleteCount = checklist.filter((item) => item.complete).length
+  const setupProgress = Math.round((setupCompleteCount / checklist.length) * 100)
   const recentNotifications = snapshot.notifications?.slice(0, 4) || []
 
   return (
     <main className="dashboard-page">
       <WorkspaceHeader active="/dashboard" user={user} signOut={handleSignOut} signOutError={signOutError} signingOut={signingOut} />
       <div id="workspace-content" className="dashboard-shell" tabIndex="-1">
-        {hasUploadedResume && (
-          <Link className={`resume-ready-bar resume-ready-bar--${snapshot.resumes.find((resume) => resume.isPrimary)?.status || snapshot.resumes[0]?.status || 'pending'}`} to="/resume">
-            <span className="resume-ready-icon"><FileText size={16} /></span>
-            <span><strong>{snapshot.resumes.find((resume) => resume.isPrimary)?.originalFilename || snapshot.resumes[0]?.originalFilename || 'Resume on file'}</strong><small>{snapshot.resumes.find((resume) => resume.isPrimary)?.status === 'completed' ? 'Resume ready · Review or update' : 'Resume status · Open to review'}</small></span>
-            <ArrowRight size={16} />
-          </Link>
-        )}
-
         {loadErrors.length > 0 && <div className="dashboard-load-alert" role="status"><span>{loadErrors.join(' ')}</span><button type="button" onClick={retryDashboard} disabled={loading}>{loading ? 'Checking…' : 'Retry'}</button></div>}
+
+        <Link className={`dashboard-gmail-status${gmailConnected ? ' dashboard-gmail-status--connected' : gmailConnection.state === 'unknown' || gmailConnection.loading ? ' dashboard-gmail-status--unknown' : ' dashboard-gmail-status--disconnected'}`} to={GMAIL_SETTINGS_URL} aria-label={`Gmail connection status: ${gmailStatusText}. Open Gmail settings.`}>
+          <span className="dashboard-gmail-icon"><Mail size={18} aria-hidden="true" /></span>
+          <span className="dashboard-gmail-copy"><strong>Gmail connection</strong><small>{gmailDetailText}</small></span>
+          <span className="dashboard-gmail-state"><span className="dashboard-gmail-dot" aria-hidden="true" /><strong>{gmailStatusText}</strong></span>
+          <ArrowRight size={15} className="dashboard-gmail-arrow" aria-hidden="true" />
+        </Link>
 
         <section className="dashboard-hero" aria-busy={loading} aria-labelledby={loading ? undefined : 'dashboard-title'} aria-label={loading ? 'Loading dashboard' : undefined}>
           <div className="dashboard-hero-copy">
@@ -196,14 +288,78 @@ export default function DashboardPage() {
               <><span className="dashboard-hero-eyebrow"><Sparkles size={14} /> YOUR JOB SEARCH</span><h1 id="dashboard-title">Welcome back, {firstName}.</h1><p>Review matched roles, check the source details, and keep your applications in view.</p></>
             )}
           </div>
-          <aside className={`dashboard-focus-card${loading ? ' dashboard-focus-card--loading' : ''}`} aria-label={loading ? 'Loading your next step' : 'Your next step'}>
-            {loading ? (
-              <><span className="dashboard-skeleton dashboard-skeleton--copy" /><span className="dashboard-skeleton dashboard-skeleton--title" /><span className="dashboard-skeleton dashboard-skeleton--copy" /><span className="dashboard-skeleton dashboard-skeleton--button" /></>
-            ) : (
-              <><div className="dashboard-focus-top"><span>{action.eyebrow}</span><span className="dashboard-focus-icon"><ActionIcon size={18} /></span></div><h2>{action.title}</h2><p>{action.description}</p><Link to={action.to}>{action.label} <ArrowRight size={15} /></Link></>
-            )}
-            <span className="dashboard-focus-orbit" aria-hidden="true" />
-          </aside>
+          {loading ? (
+            <aside className="dashboard-focus-card dashboard-focus-card--loading" aria-label="Loading your next step">
+              <span className="dashboard-skeleton dashboard-skeleton--copy" /><span className="dashboard-skeleton dashboard-skeleton--title" /><span className="dashboard-skeleton dashboard-skeleton--copy" /><span className="dashboard-skeleton dashboard-skeleton--button" />
+            </aside>
+          ) : showDashboardResumeUpload ? (
+            <aside className="dashboard-hero-upload" aria-label="Upload a resume to start your profile">
+              <ResumeUploadCard
+                compact
+                variant="hero"
+                title="Start with your resume"
+                disabled={resumeUploading}
+                onUploadingChange={setResumeUploading}
+                onError={setResumeUploadError}
+                onUploaded={handleResumeUploaded}
+              />
+              {resumeUploadError && <p className="dashboard-resume-upload-error" role="alert">{resumeUploadError}</p>}
+            </aside>
+          ) : (
+            <aside className="dashboard-focus-card" aria-label="Your next step">
+              <div className="dashboard-focus-top"><span>{action.eyebrow}</span><span className="dashboard-focus-icon"><ActionIcon size={18} /></span></div>
+              <h2>{action.title}</h2><p>{action.description}</p><Link to={action.to}>{action.label} <ArrowRight size={15} /></Link>
+              <span className="dashboard-focus-orbit" aria-hidden="true" />
+            </aside>
+          )}
+        </section>
+
+        <section className="dashboard-setup" aria-labelledby="dashboard-setup-heading">
+          <div className="dashboard-setup-heading">
+            <div><span className="eyebrow eyebrow--green">YOUR WORKSPACE</span><h2 id="dashboard-setup-heading">Your setup</h2><p>Complete these steps to keep your profile and opportunity matches ready.</p></div>
+            <div className="dashboard-setup-progress-copy"><strong>{setupCompleteCount} of {checklist.length}</strong><span>steps complete</span></div>
+          </div>
+          <div className="dashboard-setup-progress" role="progressbar" aria-label="Setup progress" aria-valuemin="0" aria-valuemax={checklist.length} aria-valuenow={setupCompleteCount}>
+            <span style={{ width: `${setupProgress}%` }} />
+          </div>
+          <ol className="dashboard-setup-grid">
+            {checklist.map((item, index) => {
+              const statusLabel = item.complete ? 'Complete' : item.unavailable ? 'Unavailable' : item.loading ? 'Loading' : 'To do'
+              const Mark = item.complete ? Check : item.loading ? LoaderCircle : null
+              const step = (
+                <>
+                  <span className={`dashboard-setup-mark${item.complete ? ' is-complete' : ''}${item.loading ? ' is-loading' : ''}`}>
+                    {Mark ? <Mark size={15} className={item.loading ? 'spin' : undefined} aria-hidden="true" /> : <span>{String(index + 1).padStart(2, '0')}</span>}
+                  </span>
+                  <span className="dashboard-setup-copy"><strong>{item.label}</strong><small>{item.unavailable ? 'This status could not be loaded.' : item.loading ? 'Checking your account…' : item.detail}</small></span>
+                  <span className={`dashboard-setup-state${item.complete ? ' is-complete' : ''}${item.unavailable ? ' is-unavailable' : ''}`}>{statusLabel}</span>
+                  {item.to && <ArrowRight className="dashboard-setup-arrow" size={15} aria-hidden="true" />}
+                </>
+              )
+              return <li className="dashboard-setup-item" key={item.label}>{item.to ? <Link className="dashboard-setup-step" to={item.to}>{step}</Link> : <div className="dashboard-setup-step">{step}</div>}</li>
+            })}
+          </ol>
+        </section>
+
+        <section className="dashboard-discovery-summary" aria-labelledby="dashboard-discovery-heading" aria-busy={loading}>
+          <div className="dashboard-panel-heading"><div><span className="eyebrow eyebrow--green">DISCOVERY SNAPSHOT</span><h2 id="dashboard-discovery-heading">Opportunities for your profile</h2></div>{!loading && snapshot.opportunitySummary && !snapshot.opportunitySummary.profileRequired && <Link className="text-link" to="/jobs">Browse jobs <ArrowRight size={14} /></Link>}</div>
+          {loading ? (
+            <div className="dashboard-opportunity-summary-grid" aria-hidden="true">{OPPORTUNITY_SUMMARY_CARDS.map((card) => <div className="dashboard-opportunity-summary-card dashboard-opportunity-summary-card--loading" key={card.key}><span /><strong /><small /></div>)}</div>
+          ) : snapshot.opportunitySummary === null ? (
+            <div className="dashboard-discovery-summary-state" role="status"><span>Opportunity counts are temporarily unavailable.</span><button type="button" onClick={retryDashboard} disabled={loading}>Retry dashboard</button></div>
+          ) : snapshot.opportunitySummary.profileRequired ? (
+            <div className="dashboard-discovery-summary-state"><div><strong>Save a confirmed candidate profile to see matched counts.</strong><span>Discovery listings are matched against confirmed profile details.</span></div><Link to="/profile">Review profile <ArrowRight size={14} /></Link></div>
+          ) : (
+            <div className="dashboard-opportunity-summary-grid">
+              {OPPORTUNITY_SUMMARY_CARDS.map((card) => {
+                const count = card.key === 'totalJobs' ? snapshot.opportunitySummary.jobs.total
+                  : card.key === 'emailJobs' ? snapshot.opportunitySummary.jobs.email
+                    : card.key === 'websiteJobs' ? snapshot.opportunitySummary.jobs.website
+                      : snapshot.opportunitySummary.walkinDrives.total
+                return <Link className="dashboard-opportunity-summary-card" to={card.to} key={card.key}><span>{card.label}</span><strong>{count.toLocaleString()}</strong><small>{card.detail}</small><ArrowRight size={14} aria-hidden="true" /></Link>
+              })}
+            </div>
+          )}
         </section>
 
         <div className="dashboard-overview">
@@ -225,21 +381,8 @@ export default function DashboardPage() {
               )}
           </section>
 
-          <aside className="dashboard-checklist" aria-labelledby="dashboard-checklist-heading">
-            <div className="dashboard-panel-heading"><div><span className="eyebrow eyebrow--green">GETTING STARTED</span><h2 id="dashboard-checklist-heading">Your setup</h2></div><span className="checklist-count">{checklist.filter((item) => item.complete).length}/{checklist.length}</span></div>
-            <ul>
-              {checklist.map((item) => <li className={`${item.complete ? 'is-complete' : ''} ${item.unavailable ? 'is-unavailable' : ''} ${item.loading ? 'is-loading' : ''}`} key={item.label}><span className="checklist-mark">{item.complete ? <Check size={13} /> : item.loading ? <LoaderCircle size={13} className="spin" /> : null}</span><span>{item.label}</span><strong>{item.complete ? 'Done' : item.unavailable ? 'Unavailable' : item.loading ? 'Loading' : 'To do'}</strong></li>)}
-            </ul>
-            <p>Your confirmed details are used for matching. Review them before applying.</p>
-          </aside>
         </div>
-
-        <section className="dashboard-shortcuts" aria-labelledby="dashboard-shortcuts-heading">
-          <div className="dashboard-panel-heading"><div><span className="eyebrow eyebrow--green">WORKSPACE</span><h2 id="dashboard-shortcuts-heading">Go to a section</h2></div></div>
-          <div className="dashboard-shortcut-grid">
-            {SHORTCUTS.map(({ to, label, detail, icon: Icon }) => <Link key={to} to={to} className="dashboard-shortcut"><span className="dashboard-shortcut-icon"><Icon size={17} /></span><span><strong>{label}</strong><small>{detail}</small></span><ArrowRight className="dashboard-shortcut-arrow" size={15} /></Link>)}
-          </div>
-        </section>
+        <DashboardFeatureGuide />
       </div>
     </main>
   )

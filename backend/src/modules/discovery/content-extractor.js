@@ -104,7 +104,7 @@ function validateUrl(value) {
   } catch {
     throw new ContentExtractionError('SOURCE_URL_INVALID');
   }
-  if (url.protocol !== 'https:' || url.username || url.password || isBlockedHost(url.hostname)) {
+  if (url.protocol !== 'https:' || url.port || url.username || url.password || isBlockedHost(url.hostname)) {
     throw new ContentExtractionError(isBlockedHost(url.hostname) ? 'SOURCE_TERMS_RESTRICTED' : 'SOURCE_URL_BLOCKED');
   }
   if (!isAllowedSourceHost(url.hostname)) throw new ContentExtractionError('SOURCE_HOST_NOT_APPROVED');
@@ -218,7 +218,7 @@ async function requestHttps(url, { headers, timeoutMs }) {
       lookup: (_hostname, _options, callback) => callback(null, pinnedAddress.address, pinnedAddress.family),
     }, resolve);
     request.once('timeout', () => request.destroy(new ContentExtractionError('SOURCE_TIMEOUT')));
-    request.once('error', () => reject(new ContentExtractionError('SOURCE_FETCH_FAILED')));
+    request.once('error', (error) => reject(error instanceof ContentExtractionError ? error : new ContentExtractionError('SOURCE_FETCH_FAILED')));
     request.end();
   });
 }
@@ -267,6 +267,53 @@ async function fetchHtml(sourceUrl) {
       chunks.push(Buffer.from(value));
     }
     return { html: Buffer.concat(chunks).toString('utf8'), finalUrl: current };
+  }
+  throw new ContentExtractionError('SOURCE_REDIRECT_LIMIT');
+}
+
+async function fetchSourceDocument(sourceUrl, { acceptedContentTypes = [], maxBytes = settings.maxPageBytes } = {}) {
+  let current = validateUrl(sourceUrl);
+  for (let redirects = 0; redirects <= 3; redirects += 1) {
+    const response = await requestPage(current);
+    if ([301, 302, 303, 307, 308].includes(response.statusCode)) {
+      if (redirects === 3) {
+        response.resume();
+        throw new ContentExtractionError('SOURCE_REDIRECT_LIMIT');
+      }
+      const location = response.headers.location;
+      if (!location) {
+        response.resume();
+        throw new ContentExtractionError('SOURCE_REDIRECT_INVALID');
+      }
+      response.resume();
+      current = validateUrl(new URL(location, current).toString());
+      continue;
+    }
+    if (response.statusCode < 200 || response.statusCode >= 300) {
+      response.resume();
+      throw new ContentExtractionError('SOURCE_HTTP_ERROR');
+    }
+    const contentType = String(response.headers['content-type'] || '').toLowerCase();
+    if (acceptedContentTypes.length > 0 && !acceptedContentTypes.some((type) => contentType.includes(type))) {
+      response.resume();
+      throw new ContentExtractionError('SOURCE_CONTENT_TYPE_UNSUPPORTED');
+    }
+    const declaredLength = Number(response.headers['content-length']);
+    if (Number.isFinite(declaredLength) && declaredLength > maxBytes) {
+      response.destroy();
+      throw new ContentExtractionError('SOURCE_TOO_LARGE');
+    }
+    const chunks = [];
+    let total = 0;
+    for await (const value of response) {
+      total += value.byteLength;
+      if (total > maxBytes) {
+        response.destroy();
+        throw new ContentExtractionError('SOURCE_TOO_LARGE');
+      }
+      chunks.push(Buffer.from(value));
+    }
+    return { text: Buffer.concat(chunks).toString('utf8'), finalUrl: current.toString() };
   }
   throw new ContentExtractionError('SOURCE_REDIRECT_LIMIT');
 }
@@ -322,6 +369,34 @@ function canonicalUrl(html, fallbackUrl) {
   }
 }
 
+function parseJobPostingJsonLd(html) {
+  const scripts = [];
+  for (const match of String(html || '').matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script\s*>/gi)) {
+    const type = /\btype\s*=\s*(?:"application\/ld\+json"|'application\/ld\+json'|application\/ld\+json(?=\s|$))/i.test(match[1]);
+    if (type) scripts.push(match[2]);
+    if (scripts.length >= 20) break;
+  }
+  const output = [];
+  function visit(value, evidence) {
+    if (Array.isArray(value)) {
+      for (const item of value.slice(0, 50)) visit(item, evidence);
+      return;
+    }
+    if (!value || typeof value !== 'object') return;
+    const types = Array.isArray(value['@type']) ? value['@type'] : [value['@type']];
+    if (types.some((type) => typeof type === 'string' && type.toLowerCase().split(/[\/#]/).at(-1) === 'jobposting')) {
+      output.push({ data: value, evidence: evidence.slice(0, 20000) });
+    }
+    if (Array.isArray(value['@graph'])) visit(value['@graph'], evidence);
+  }
+  for (const script of scripts) {
+    const json = script.trim();
+    if (!json || json.length > 20000) continue;
+    try { visit(JSON.parse(json), json); } catch { /* Invalid structured data is ignored. */ }
+  }
+  return output.slice(0, 20);
+}
+
 async function extractPageContent(sourceUrl) {
   const { html, finalUrl } = await fetchHtml(sourceUrl);
   const titleMatch = /<title\b[^>]*>([\s\S]*?)<\/title>/i.exec(html);
@@ -330,13 +405,15 @@ async function extractPageContent(sourceUrl) {
   const canonical = normalizeSourceUrl(canonicalUrl(html, finalUrl));
   const text = extractHtmlText(html);
   if (text.length < 120) throw new ContentExtractionError('SOURCE_TEXT_TOO_SHORT');
-  return { canonicalUrl: canonical, title, metaDescription: description.slice(0, 2000), text };
+  return { canonicalUrl: canonical, title, metaDescription: description.slice(0, 2000), text, structuredJobs: parseJobPostingJsonLd(html) };
 }
 
 module.exports = {
   ContentExtractionError,
   extractPageContent,
+  fetchSourceDocument,
   isAllowedSourceHost,
   isBlockedHost,
   normalizeSourceUrl,
+  parseJobPostingJsonLd,
 };

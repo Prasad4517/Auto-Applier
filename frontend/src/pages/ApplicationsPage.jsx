@@ -3,6 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { discoveryApi } from '../api/discovery-api'
 import { useAuth } from '../auth/useAuth'
+import GmailConnectionPrompt from '../components/GmailConnectionPrompt'
 import OpportunitySourceFooter from '../components/OpportunitySourceFooter'
 import WorkspaceHeader from '../components/WorkspaceHeader'
 import WorkspaceSectionTabs from '../components/WorkspaceSectionTabs'
@@ -93,6 +94,7 @@ export default function ApplicationsPage() {
       <div id="workspace-content" className="workspace-content opportunity-page" tabIndex="-1">
         <div className="workspace-title-row"><div><span className="eyebrow eyebrow--green"><FileText size={14} /> APPLICATION TRACKER</span><h1>Your applications</h1><p>Track queued applications and Gmail send results.</p></div><div className="application-header-actions"><button className="secondary-button" type="button" onClick={() => load()} disabled={loading}><RefreshCw size={14} /> Refresh</button><Link className="secondary-button" to="/jobs">Find jobs <ArrowRight size={15} /></Link></div></div>
         <WorkspaceSectionTabs label="Application area" active="/applications" items={[{ to: '/applications', label: 'Applications' }, { to: '/notifications', label: 'Notifications' }]} />
+        <GmailConnectionPrompt />
         {error && applications.length > 0 && <div className="inline-message inline-message--error" role="alert"><span>{error}</span><button className="inline-retry" type="button" onClick={load}>Retry</button></div>}
         {!loading && applications.length > 0 && <div className="application-status-filters" role="group" aria-label="Filter applications by status">{filters.map(([value, label]) => <button key={value} type="button" className={statusFilter === value ? 'is-active' : ''} aria-pressed={statusFilter === value} onClick={() => setStatusFilter(value)}>{label}</button>)}</div>}
 

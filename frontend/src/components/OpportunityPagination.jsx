@@ -21,7 +21,7 @@ export default function OpportunityPagination({ page = 1, limit = 20, total = 0,
           Next <ChevronRight size={15} />
         </button>
       </div>
-      <small>The total includes source records. Low or unknown profile matches and strict failures are hidden; filters and sorting apply to this page.</small>
+      <small>The total reflects profile-qualified results after the selected filters are applied.</small>
     </nav>
   )
 }

@@ -8,7 +8,7 @@ const { SearchProviderError } = require('../src/modules/discovery/providers/sear
 const { createSearchProviderRouter } = require('../src/modules/discovery/search-provider-router');
 const { buildCandidateCohorts, buildSearchQueries, graduationYears } = require('../src/modules/discovery/search-query-generator');
 const { queryHash, rankQueries } = require('../src/modules/discovery/query-priority-engine');
-const { createProviderQueryEngine, estimatedCredits } = require('../src/modules/discovery/provider-query-engine');
+const { classifySearchResult, createProviderQueryEngine, estimatedCredits } = require('../src/modules/discovery/provider-query-engine');
 const { createDiscoveryScheduler } = require('../src/modules/discovery/discovery-scheduler');
 
 function jsonResponse(value, status = 200) {
@@ -94,6 +94,19 @@ function engineSettings(overrides = {}) {
     ...overrides,
   };
 }
+
+test('search classification recognizes the documented Greenhouse, Lever EU, and Ashby board hosts', () => {
+  for (const url of [
+    'https://boards.greenhouse.io/acme/jobs/1',
+    'https://job-boards.greenhouse.io/acme/jobs/1',
+    'https://jobs.lever.co/acme/123',
+    'https://jobs.eu.lever.co/acme/123',
+    'https://jobs.ashbyhq.com/acme/123',
+  ]) {
+    assert.equal(classifySearchResult({ url, title: 'Developer role' }, 'role'), 'ats_board');
+  }
+  assert.equal(classifySearchResult({ url: 'https://greenhouse.io/acme/jobs/1', title: 'Developer role' }, 'role'), 'career_page');
+});
 
 test('Tavily adapter normalizes metadata, includes provider usage, and omits snippets and generated answers', async () => {
   const requests = [];

@@ -10,11 +10,13 @@ const { extractJobFacts, experienceRequirement, findEmailApplication, passingYea
 const { calculateMatch } = require('../src/modules/discovery/matching-service');
 const { checkpointDelayMs, makeJobValues, mergeSourceUrls, sourceIsApproved } = require('../src/modules/discovery/multi-source-service');
 const { normalizeAtsJob } = require('../src/modules/discovery/normalize-ats-job');
-const { validateSourceValues } = require('../src/modules/discovery/source-registry-service');
+const { sourceBaseUrl, validateSourceValues } = require('../src/modules/discovery/source-registry-service');
+const { boardProbeUrl, createAtsBoardDiscoveryService, detectAtsBoardCandidate, probeAtsBoard } = require('../src/modules/discovery/ats-board-discovery');
 const { classifyFreshness } = require('../src/modules/discovery/freshness');
 const { assessJobRisk } = require('../src/modules/discovery/risk-assessment');
 const { compareJobs, reviewDuplicate } = require('../src/modules/discovery/duplicate-review-service');
 const opportunityService = require('../src/modules/discovery/opportunity-service');
+const { Job, UserProfile, WalkinDrive } = require('../src/models');
 
 function jsonResponse(value, status = 200) {
   return new Response(JSON.stringify(value), {
@@ -48,8 +50,13 @@ test('Greenhouse adapter requests published job content and accepts its jobs sch
 });
 
 test('Lever adapter accepts array postings and rejects invalid response shapes', async () => {
-  const provider = createLeverProvider({ fetchImpl: async () => jsonResponse([{ id: 'lever-1', text: 'Developer' }]) });
+  let requestedHost = null;
+  const provider = createLeverProvider({ fetchImpl: async (url) => { requestedHost = new URL(url).hostname; return jsonResponse([{ id: 'lever-1', text: 'Developer' }]); } });
   assert.equal((await provider.fetchJobs(source('lever')))[0].id, 'lever-1');
+  assert.equal(requestedHost, 'api.lever.co');
+  const euProvider = createLeverProvider({ fetchImpl: async (url) => { requestedHost = new URL(url).hostname; return jsonResponse([]); } });
+  await euProvider.fetchJobs({ ...source('lever'), base_url: 'https://jobs.eu.lever.co/acme-india' });
+  assert.equal(requestedHost, 'api.eu.lever.co');
 
   const malformed = createLeverProvider({ fetchImpl: async () => jsonResponse({ postings: [] }) });
   await assert.rejects(malformed.fetchJobs(source('lever')), (error) => error.code === 'SOURCE_INVALID_RESPONSE');
@@ -243,6 +250,116 @@ test('discovery source permission defaults closed and requires a review referenc
   assert.equal(sourceIsApproved({ enabled: true, permission_status: 'approved', permission_reference: 'reviewed terms' }), true);
 });
 
+test('ATS board discovery accepts only canonical HTTPS ATS hosts and safe board identifiers', () => {
+  assert.deepEqual(detectAtsBoardCandidate('https://job-boards.greenhouse.io/Acme-India/jobs/17?utm_source=search'), {
+    source_type: 'greenhouse', board_identifier: 'acme-india', company_name: 'Acme India',
+    base_url: 'https://job-boards.greenhouse.io/acme-india',
+  });
+  assert.deepEqual(detectAtsBoardCandidate('https://jobs.eu.lever.co/acme/backend-engineer/123'), {
+    source_type: 'lever', board_identifier: 'acme', company_name: 'Acme',
+    base_url: 'https://jobs.eu.lever.co/acme',
+  });
+  assert.deepEqual(detectAtsBoardCandidate('https://jobs.ashbyhq.com/Acme_Corp/123'), {
+    source_type: 'ashby', board_identifier: 'acme_corp', company_name: 'Acme Corp',
+    base_url: 'https://jobs.ashbyhq.com/acme_corp',
+  });
+  assert.equal(detectAtsBoardCandidate('http://jobs.lever.co/acme/job/1'), null);
+  assert.equal(detectAtsBoardCandidate('https://jobs.lever.co.attacker.example/acme/job/1'), null);
+  assert.equal(detectAtsBoardCandidate('https://jobs.lever.co/acme%2F..%2Fprivate'), null);
+  assert.equal(boardProbeUrl({ source_type: 'greenhouse', board_identifier: 'acme' }).hostname, 'boards-api.greenhouse.io');
+  assert.equal(boardProbeUrl({ source_type: 'lever', board_identifier: 'acme', base_url: 'https://jobs.eu.lever.co/acme' }).hostname, 'api.eu.lever.co');
+  assert.equal(sourceBaseUrl('lever', 'acme', 'https://jobs.eu.lever.co/acme'), 'https://jobs.eu.lever.co/acme');
+  assert.throws(() => boardProbeUrl({ source_type: 'greenhouse', board_identifier: 'acme/../internal' }), /greenhouse job feed request failed/i);
+});
+
+test('ATS validation probes check JSON shape and require permission before Ashby requests', async () => {
+  let requestedUrl = null;
+  const ashbyWithoutPermission = await probeAtsBoard({ source_type: 'ashby', board_identifier: 'acme' }, {
+    fetchImpl: async () => { throw new Error('Ashby must not be contacted without permission.'); },
+  });
+  assert.deepEqual(ashbyWithoutPermission, { status: 'permission_required', code: 'SOURCE_PERMISSION_REQUIRED' });
+
+  const lever = await probeAtsBoard({ source_type: 'lever', board_identifier: 'acme' }, {
+    fetchImpl: async (url) => { requestedUrl = new URL(url); return jsonResponse([{ id: 'job-1' }]); },
+  });
+  assert.deepEqual(lever, { status: 'valid', code: null });
+  assert.equal(requestedUrl.hostname, 'api.lever.co');
+  const greenhouseInvalid = await probeAtsBoard({ source_type: 'greenhouse', board_identifier: 'acme' }, {
+    fetchImpl: async () => jsonResponse({ postings: [] }),
+  });
+  assert.deepEqual(greenhouseInvalid, { status: 'invalid', code: 'SOURCE_INVALID_RESPONSE' });
+  const ashbyAuthorized = await probeAtsBoard({ source_type: 'ashby', board_identifier: 'acme', permission_reference: 'partner agreement review' }, {
+    fetchImpl: async (url) => { requestedUrl = new URL(url); return jsonResponse({ jobs: [] }); },
+  });
+  assert.deepEqual(ashbyAuthorized, { status: 'valid', code: null });
+  assert.equal(requestedUrl.hostname, 'api.ashbyhq.com');
+});
+
+test('discovered ATS boards cannot be approved until a dry-run board probe passes', () => {
+  const existing = {
+    source_type: 'greenhouse', company_name: 'Acme', board_identifier: 'acme',
+    discovery_origin: 'tavily_search', board_validation_status: 'invalid',
+    permission_status: 'pending_review', enabled: false, scan_interval_minutes: 180,
+  };
+  assert.throws(() => validateSourceValues({
+    permission_status: 'approved', permission_reference: 'reviewed board terms',
+  }, { existing, partial: true }), (error) => error.code === 'DISCOVERY_SOURCE_VALIDATION_REQUIRED');
+  const valid = validateSourceValues({
+    permission_status: 'approved', permission_reference: 'reviewed board terms', enabled: true,
+  }, { existing: { ...existing, board_validation_status: 'valid' }, partial: true });
+  assert.equal(valid.enabled, true);
+});
+
+test('Tavily ATS results create deduplicated pending candidates and never persist probe postings', async () => {
+  const sources = new Map();
+  const results = [
+    { id: 'result-gh', provider: 'tavily', result_type: 'ats_board', result_url: 'https://boards.greenhouse.io/acme/jobs/1', board_candidate_processed_at: null },
+    { id: 'result-ashby', provider: 'tavily', result_type: 'ats_board', result_url: 'https://jobs.ashbyhq.com/other/2', board_candidate_processed_at: null },
+  ];
+  const checkpoints = [];
+  const sourceModel = {
+    sequelize: { transaction: async (work) => work({ LOCK: { UPDATE: 'UPDATE' } }) },
+    async findOrCreate({ where, defaults }) {
+      if (sources.has(where.source_key)) return [sources.get(where.source_key), false];
+      const sourceValue = { id: `source-${sources.size + 1}`, ...defaults, update: async function update(values) { Object.assign(this, values); } };
+      sources.set(where.source_key, sourceValue);
+      return [sourceValue, true];
+    },
+    async findAll() {
+      return [...sources.values()].filter((sourceValue) => sourceValue.board_validation_status === 'not_checked');
+    },
+    async findByPk(sourceId) {
+      return [...sources.values()].find((sourceValue) => sourceValue.id === sourceId) || null;
+    },
+  };
+  const checkpointModel = { async create(value) { checkpoints.push(value); } };
+  const resultModel = {
+    async findAll() { return results.filter((result) => !result.board_candidate_processed_at); },
+    async findByPk(resultId) {
+      const result = results.find((item) => item.id === resultId);
+      return result ? { ...result, update: async (values) => Object.assign(result, values) } : null;
+    },
+  };
+  let probeCount = 0;
+  const service = createAtsBoardDiscoveryService({
+    sourceModel,
+    checkpointModel,
+    resultModel,
+    fetchImpl: async () => { probeCount += 1; return jsonResponse({ jobs: [{ id: 'transient-job' }] }); },
+    now: () => new Date('2026-12-22T12:00:00.000Z'),
+  });
+
+  const summary = await service.discoverNewCandidates({ limit: 10 });
+  assert.equal(summary.resultsProcessed, 2);
+  assert.equal(summary.candidatesCreated, 2);
+  assert.equal(summary.validations.valid, 1);
+  assert.equal(summary.validations.permission_required, 1);
+  assert.equal(probeCount, 1);
+  assert.equal(checkpoints.length, 2);
+  assert.equal([...sources.values()].every((sourceValue) => sourceValue.permission_status === 'pending_review' && sourceValue.enabled === false), true);
+  assert.equal(results.every((result) => result.board_candidate_processed_at instanceof Date), true);
+});
+
 test('source checkpoints use configured intervals and bounded retry backoff', () => {
   const registered = { scan_interval_minutes: 180 };
   assert.equal(checkpointDelayMs(registered, 0), 180 * 60 * 1000);
@@ -332,6 +449,60 @@ test('duplicate review flags only strong same-company evidence and never merges 
 test('HR email draft and manual sent endpoints stay blocked until Gmail and automatic-send consent exist', async () => {
   await assert.rejects(opportunityService.createApplicationDraft('not-used', 'not-used'), (error) => error.code === 'GMAIL_CONNECTION_REQUIRED');
   await assert.rejects(opportunityService.markApplicationSent('not-used', 'not-used'), (error) => error.code === 'GMAIL_CONNECTION_REQUIRED');
+});
+
+test('opportunity summary counts current profile-visible jobs by route and matching walk-in drives', async () => {
+  const originalProfileFindOne = UserProfile.findOne;
+  const originalJobFindAll = Job.findAll;
+  const originalWalkinFindAll = WalkinDrive.findAll;
+  const profile = { skills: ['Java'], preferred_roles: [], education: [], total_experience_months: 0 };
+  const asModelRow = (value) => ({ toJSON: () => value });
+  UserProfile.findOne = async ({ where }) => {
+    assert.equal(where.user_id, 'summary-user');
+    return profile;
+  };
+  Job.findAll = async () => [
+    asModelRow({ id: 'email-job', title: 'Java Developer', required_skills: ['Java'], application_method: 'email', hr_email: 'hr@acme.example' }),
+    asModelRow({ id: 'email-without-address', title: 'Java Developer', required_skills: ['Java'], application_method: 'email', hr_email: null }),
+    asModelRow({ id: 'website-job', title: 'Java Developer', required_skills: ['Java'], application_method: 'website', hr_email: null }),
+    asModelRow({ id: 'strict-mismatch', title: 'Java Developer', required_skills: ['Java'], experience_min_months: 24, experience_min_is_strict: true, application_method: 'website', hr_email: null }),
+  ];
+  WalkinDrive.findAll = async () => [
+    asModelRow({ id: 'walkin-drive', job_title: 'Java Developer', required_skills: ['Java'] }),
+  ];
+
+  try {
+    assert.deepEqual(await opportunityService.getOpportunitySummary('summary-user'), {
+      profileRequired: false,
+      jobs: { total: 3, email: 1, website: 1 },
+      walkinDrives: { total: 1 },
+    });
+  } finally {
+    UserProfile.findOne = originalProfileFindOne;
+    Job.findAll = originalJobFindAll;
+    WalkinDrive.findAll = originalWalkinFindAll;
+  }
+});
+
+test('opportunity summary asks for profile setup and does not query shared opportunities without a profile', async () => {
+  const originalProfileFindOne = UserProfile.findOne;
+  const originalJobFindAll = Job.findAll;
+  const originalWalkinFindAll = WalkinDrive.findAll;
+  UserProfile.findOne = async () => null;
+  Job.findAll = async () => { throw new Error('Jobs must not be queried without a profile.'); };
+  WalkinDrive.findAll = async () => { throw new Error('Walk-in drives must not be queried without a profile.'); };
+
+  try {
+    assert.deepEqual(await opportunityService.getOpportunitySummary('profileless-user'), {
+      profileRequired: true,
+      jobs: { total: 0, email: 0, website: 0 },
+      walkinDrives: { total: 0 },
+    });
+  } finally {
+    UserProfile.findOne = originalProfileFindOne;
+    Job.findAll = originalJobFindAll;
+    WalkinDrive.findAll = originalWalkinFindAll;
+  }
 });
 
 test('duplicate review rejects invalid identifiers and decisions before touching stored records', async () => {

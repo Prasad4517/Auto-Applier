@@ -10,8 +10,16 @@ function queryString(query = {}) {
 }
 
 export const discoveryApi = {
+  async importJob(input) {
+    const response = await authApi.authenticatedRequest('/api/jobs/import', { method: 'POST', body: input })
+    return response.data
+  },
   async jobs(query) {
     const response = await authApi.authenticatedRequest(`/api/jobs/matches${queryString(query)}`)
+    return response.data
+  },
+  async opportunitySummary() {
+    const response = await authApi.authenticatedRequest('/api/jobs/summary')
     return response.data
   },
   async job(jobId) {
@@ -40,6 +48,10 @@ export const discoveryApi = {
   },
   async updateDiscoverySource(sourceId, source) {
     const response = await authApi.authenticatedRequest(`/api/discovery/sources/${encodeURIComponent(sourceId)}`, { method: 'PUT', body: source })
+    return response.data
+  },
+  async validateDiscoverySource(sourceId) {
+    const response = await authApi.authenticatedRequest(`/api/discovery/sources/${encodeURIComponent(sourceId)}/validate`, { method: 'POST' })
     return response.data
   },
   async duplicateCandidates() {

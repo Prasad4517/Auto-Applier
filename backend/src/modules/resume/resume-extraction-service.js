@@ -3,6 +3,8 @@
 const { resumeExtractionSchema } = require('./resume-schema');
 const { ResumeProcessingError } = require('./resume-processing-error');
 const SKILLS = require('./data/technical-skills.json');
+const SKILL_CANDIDATES = SKILLS.flatMap(({ category, name, aliases }) => aliases.map((alias) => ({ category, name, alias })))
+  .sort((left, right) => right.alias.length - left.alias.length);
 
 const SECTION_PATTERNS = [
   ['summary', /^(?:(?:professional\s+)?summary|profile|about\s+me)$/i],
@@ -12,6 +14,7 @@ const SECTION_PATTERNS = [
   ['projects', /^(?:(?:personal\s+)?projects|selected\s+projects)$/i],
   ['certifications', /^(?:certifications?|licenses?|courses\s+and\s+certifications)$/i],
   ['achievements', /^(?:achievements?|awards|honors)$/i],
+  ['preferences', /^(?:job\s+preferences|career\s+preferences|target\s+roles?|desired\s+roles?|preferred\s+(?:roles?|locations?))$/i],
 ];
 
 const MONTHS = new Map([
@@ -21,7 +24,7 @@ const MONTHS = new Map([
   ['october', 10], ['nov', 11], ['november', 11], ['dec', 12], ['december', 12],
 ]);
 const MONTH_NAME = '(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)';
-const DATE_TOKEN = `(?:${MONTH_NAME}\\.?\\s+\\d{4}|(?:0?[1-9]|1[0-2])[/-]\\d{4}|(?:19|20)\\d{2})`;
+const DATE_TOKEN = `(?:${MONTH_NAME}\\.?\\s+\\d{4}|(?:0?[1-9]|1[0-2])[/-]\\d{4}|(?:19|20)\\d{2}[/-](?:0?[1-9]|1[0-2])|(?:19|20)\\d{2})`;
 const DATE_RANGE = new RegExp(`(${DATE_TOKEN})\\s*(?:-|–|—|\\bto\\b|\\buntil\\b)\\s*(present|current|now|${DATE_TOKEN})`, 'i');
 const ROLE_WORDS = /\b(developer|engineer|manager|analyst|consultant|intern|designer|architect|administrator|lead|specialist|scientist|director|executive|associate|technician|tester|qa|product owner|scrum master|data engineer|devops)\b/i;
 const COMPANY_WORDS = /\b(incorporated|inc\.?|llc|ltd\.?|limited|corp\.?|corporation|pvt\.?|private|technologies|solutions|systems|labs|studio|university|college|bank|group|consulting|services)\b/i;
@@ -138,9 +141,7 @@ function extractSkills(lines, confidence) {
   const found = new Map();
   for (const evidence of lines) {
     const occupied = [];
-    const candidates = SKILLS.flatMap(({ category, name, aliases }) => aliases.map((alias) => ({ category, name, alias })))
-      .sort((left, right) => right.alias.length - left.alias.length);
-    for (const candidate of candidates) {
+    for (const candidate of SKILL_CANDIDATES) {
       const pattern = new RegExp(`(?:^|[^\\p{L}\\p{N}])(${escapeRegExp(candidate.alias)})(?=$|[^\\p{L}\\p{N}])`, 'giu');
       let match;
       while ((match = pattern.exec(evidence)) !== null) {
@@ -177,6 +178,8 @@ function parseDateToken(token) {
     const month = MONTHS.get(monthName[1].toLowerCase());
     return month ? `${monthName[2]}-${String(month).padStart(2, '0')}` : null;
   }
+  const yearFirst = /^((?:19|20)\d{2})[/-](0?[1-9]|1[0-2])$/.exec(value);
+  if (yearFirst) return `${yearFirst[1]}-${String(Number(yearFirst[2])).padStart(2, '0')}`;
   const numeric = /^(0?[1-9]|1[0-2])[/-](\d{4})$/.exec(value);
   if (numeric) return `${numeric[2]}-${String(Number(numeric[1])).padStart(2, '0')}`;
   return null;
@@ -195,7 +198,7 @@ function parseExperience(lines) {
     const priorRangeIndex = ranges[index - 1]?.index ?? -1;
     const nextRangeIndex = ranges[index + 1]?.index ?? lines.length;
     const startIndex = Math.max(priorRangeIndex + 1, range.index - 3);
-    const endIndex = Math.min(nextRangeIndex, range.index + 5);
+    const endIndex = Math.min(nextRangeIndex, range.index + 80);
     const context = lines.slice(startIndex, endIndex).filter(Boolean);
     const withoutDate = range.line.replace(DATE_RANGE, '').trim();
     const titleLabel = labeledValue(context, 'title|job title|position|designation|role');
@@ -207,14 +210,36 @@ function parseExperience(lines) {
       const segments = line.split(/\s*[|•]\s*|\s+at\s+/i).map((part) => part.trim()).filter(Boolean);
       const roleSegment = segments.find((part) => ROLE_WORDS.test(part));
       if (!title && roleSegment) title = { value: roleSegment.replace(/^(?:title|position|role)\s*[:|-]\s*/i, ''), evidence: line };
-      if (!company && segments.length > 1 && roleSegment) {
-        const companySegment = segments.find((part) => part !== roleSegment && !DATE_RANGE.test(part));
-        if (companySegment) company = { value: companySegment, evidence: line };
+      if (!company && segments.length > 1) {
+        const companySegment = segments.find((part) => part !== roleSegment
+          && !DATE_RANGE.test(part)
+          && !ROLE_WORDS.test(part)
+          && !/^(?:title|position|role|company|employer|organization|organisation)\s*[:|-]/i.test(part)
+          && !/^https?:\/\//i.test(part)
+          && !/^[\d\s.,()+-]+$/.test(part));
+        if (companySegment) {
+          const labeledCompany = labeledValue([companySegment], 'company|employer|organization|organisation');
+          company = labeledCompany || { value: companySegment, evidence: line };
+        }
       }
       if (!company && COMPANY_WORDS.test(line) && !ROLE_WORDS.test(line)) company = { value: line.replace(/^[•*-]\s*/, ''), evidence: line };
     }
     if (!title && ROLE_WORDS.test(withoutDate)) title = { value: withoutDate.replace(/^[•*-]\s*/, ''), evidence: range.line };
     if (!company && COMPANY_WORDS.test(withoutDate) && !ROLE_WORDS.test(withoutDate)) company = { value: withoutDate, evidence: range.line };
+
+    if (!company) {
+      const companyLine = context.map((line, contextIndex) => ({ line, contextIndex }))
+        .filter(({ line }) => line !== range.line
+          && line.length <= 140
+          && !DATE_RANGE.test(line)
+          && !ROLE_WORDS.test(line)
+          && !/^(?:company|employer|organization|organisation|title|position|role)\s*[:|-]/i.test(line)
+          && !/^(?:[-*])\s+/.test(line)
+          && !/\b(?:developed|built|designed|implemented|managed|led|created|maintained|delivered|automated|improved|supported)\b/i.test(line)
+          && !/@|https?:\/\//i.test(line))
+        .sort((left, right) => Math.abs(left.contextIndex - range.index + startIndex) - Math.abs(right.contextIndex - range.index + startIndex))[0];
+      if (companyLine) company = { value: companyLine.line.trim(), evidence: companyLine.line };
+    }
 
     const employmentLine = context.find((line) => /\b(intern(?:ship)?|full[ -]?time|part[ -]?time|contract(?:or)?|freelance)\b/i.test(line));
     const employmentType = employmentLine ? (/\bintern/i.test(employmentLine) ? 'internship' : /\bpart[ -]?time\b/i.test(employmentLine) ? 'part_time' : /\bcontract|freelance\b/i.test(employmentLine) ? 'contract' : 'full_time') : null;
@@ -249,15 +274,21 @@ function extractEducation(lines) {
     const degreeLine = lines[index];
     const institution = labeledValue(context, 'institution|university|college|school');
     const yearLine = context.find((line) => /\b(?:19|20)\d{2}\b/.test(line));
-    const yearMatch = yearLine?.match(/\b((?:19|20)\d{2})\b/);
+    const yearMatches = yearLine?.match(/\b((?:19|20)\d{2})\b/g) || [];
+    const passingYear = yearMatches.length ? yearMatches[yearMatches.length - 1] : null;
     const gradeLine = context.find((line) => /\b(?:cgpa|gpa|percentage|percent|grade|score)\b/i.test(line));
     const specializationMatch = /\b(?:in|major(?:ed)?\s+in|speciali[sz]ation\s*[:=-]?)\s+([^,;|()]+?)(?=\s+(?:with|cgpa|gpa|grade|score)\b|[,;|()]|$)/i.exec(degreeLine);
     const candidates = context.filter((line) => line !== degreeLine && line !== yearLine && line !== gradeLine && !DEGREE_WORDS.test(line));
+    const institutionFromYearLine = yearLine && yearLine !== degreeLine
+      ? yearLine.replace(/\b(?:19|20)\d{2}\b/g, '').replace(/[|,;–—-]+/g, ' ').replace(/\s+/g, ' ').trim()
+      : '';
     entries.push({
-      institution: institution ? field(institution.value, institution.evidence, 0.7) : (candidates[0] ? field(candidates[0], candidates[0], 0.61) : blankField()),
+      institution: institution ? field(institution.value, institution.evidence, 0.7)
+        : institutionFromYearLine ? field(institutionFromYearLine, yearLine, 0.65)
+          : candidates[0] ? field(candidates[0], candidates[0], 0.61) : blankField(),
       degree: field(degreeLine.replace(/\s*[-|,]?\s*(?:19|20)\d{2}\s*$/, '').trim(), degreeLine, 0.77),
       specialization: specializationMatch ? field(specializationMatch[1].trim(), degreeLine, 0.68) : blankField(),
-      passing_year: yearMatch ? yearField(yearMatch[1], yearLine, 0.77) : { value: null, confidence: null, evidence: null, source: null },
+      passing_year: passingYear ? yearField(passingYear, yearLine, 0.77) : { value: null, confidence: null, evidence: null, source: null },
       grade: gradeLine ? field(gradeLine.replace(/^.*?\b(?:cgpa|gpa|percentage|percent|grade|score)\b\s*[:=-]?\s*/i, ''), gradeLine, 0.74) : blankField(),
     });
   }
@@ -327,6 +358,29 @@ function extractCertifications(lines) {
   }).filter((item) => item.name.value || item.issuer.value || item.issue_date.value || item.expiration_date.value);
 }
 
+function splitPreferenceValues(value, allowCommaList) {
+  const groups = value.split(/[;|]/).map((item) => item.trim()).filter(Boolean);
+  if (!allowCommaList) return groups;
+  return groups.flatMap((group) => group.split(',').map((item) => item.trim()).filter(Boolean));
+}
+
+function extractPreferenceItems(text, labels, allowCommaList = true) {
+  const pattern = new RegExp(`^\\s*(?:${labels})\\s*[:|–-]\\s*(.+?)\\s*$`, 'i');
+  const seen = new Set();
+  const items = [];
+  for (const line of text.split('\n')) {
+    const match = pattern.exec(line);
+    if (!match) continue;
+    for (const value of splitPreferenceValues(match[1], allowCommaList)) {
+      const key = value.toLocaleLowerCase('en');
+      if (seen.has(key)) continue;
+      seen.add(key);
+      items.push({ value, confidence: 0.86, evidence: line.trim(), source: 'explicit' });
+    }
+  }
+  return items;
+}
+
 function extractCandidateData(parsedText) {
   const text = String(parsedText || '').replace(/\r\n?/g, '\n').trim();
   if (text.length < 20) throw new ResumeProcessingError('DOCUMENT_TEXT_EMPTY', 'No readable resume text was found. Try a clearer or text-based copy.');
@@ -367,6 +421,8 @@ function extractCandidateData(parsedText) {
     education,
     projects: extractProjects(rawLinesOf(sections, 'projects')),
     certifications: extractCertifications(rawLinesOf(sections, 'certifications')),
+    preferred_roles: extractPreferenceItems(text, 'preferred\\s+(?:job\\s+)?roles?|target\\s+roles?|desired\\s+roles?|looking\\s+for|seeking'),
+    preferred_locations: extractPreferenceItems(text, 'preferred\\s+locations?|target\\s+locations?|desired\\s+locations?|open\\s+to\\s+locations?|willing\\s+to\\s+relocate\\s+to', false),
     suggested_roles: [],
   };
   try {

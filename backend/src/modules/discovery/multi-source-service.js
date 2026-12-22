@@ -1,13 +1,16 @@
 'use strict';
 
 const { QueryTypes, Op } = require('sequelize');
+const crypto = require('node:crypto');
 const AppError = require('../../errors/app-error');
 const { sequelize, DiscoverySource, DiscoverySourceCheckpoint, DiscoveryRun, Job, JobObservation } = require('../../models');
 const settings = require('../../config/discovery-settings');
-const { loadProfiles, persistMatches } = require('./discovery-service');
+const { loadDiscoveryProfiles, persistMatches } = require('./discovery-service');
 const { createProviderRegistry } = require('./providers');
 const { normalizeAtsJob } = require('./normalize-ats-job');
+const { normalizeExternalJob } = require('./normalize-external-job');
 const { recordPossibleDuplicates } = require('./duplicate-review-service');
+const { ATS_SOURCE_TYPES } = require('../../constants/discovery-constants');
 
 const LOCK_NAME = 'auto_applier_discovery_v1';
 
@@ -54,7 +57,7 @@ function withDiscoveryLock(task) {
 
 function assertGloballyEnabled() {
   if (!settings.enabled) {
-    throw new AppError(503, 'DISCOVERY_DISABLED', 'Discovery is disabled. Enable it in backend/.env after source permissions are reviewed.');
+    throw new AppError(503, 'DISCOVERY_DISABLED', 'Discovery is disabled. Set DISCOVERY_ENABLED=true in backend/src/constants/discovery-constants.js and restart the backend.');
   }
 }
 
@@ -77,13 +80,15 @@ function makeJobValues(normalized, existing, now) {
     company_name: normalized.company_name,
     description: normalized.description,
     requirements: normalized.requirements,
-    responsibilities: existing?.responsibilities || null,
+    responsibilities: normalized.responsibilities || existing?.responsibilities || null,
     required_skills: normalized.required_skills,
     preferred_skills: normalized.preferred_skills,
     experience_min_months: normalized.experience_min_months,
     experience_max_months: normalized.experience_max_months,
     experience_min_is_strict: normalized.experience_min_is_strict,
     experience_max_is_strict: normalized.experience_max_is_strict,
+    salary_min: normalized.salary_min ?? existing?.salary_min ?? null,
+    salary_max: normalized.salary_max ?? existing?.salary_max ?? null,
     salary_currency: normalized.salary_currency,
     employment_type: normalized.employment_type,
     work_mode: normalized.work_mode,
@@ -100,6 +105,7 @@ function makeJobValues(normalized, existing, now) {
     hr_email: normalized.hr_email,
     email_application_evidence: normalized.email_application_evidence,
     application_url: normalized.application_url,
+    application_deadline: normalized.application_deadline || existing?.application_deadline || null,
     salary_text: normalized.salary_text,
     verification_status: normalized.verification_status,
     risk_status: normalized.risk_status || 'review_required',
@@ -113,19 +119,31 @@ function makeJobValues(normalized, existing, now) {
     passing_years: normalized.requirements.passing_years,
     graduation_years_are_strict: normalized.requirements.graduation_years_are_strict,
     last_seen_at: now,
-    last_verified_at: now,
-    job_status: 'active',
+    last_verified_at: normalized.verification_status === 'verified_from_source' ? now : (existing?.last_verified_at || null),
+    job_status: normalized.job_status || 'active',
   };
   if (!values.application_url && existing?.application_url) values.application_url = existing.application_url;
   return values;
 }
 
-async function saveObservation(source, job, normalized, now) {
+async function saveObservation(source, job, normalized, now, provenance = {}) {
+  const sourceId = source?.id || null;
+  const sourceKind = provenance.sourceKind || (sourceId ? 'registered_source' : 'tavily_search');
+  const sourceName = source?.source_type || provenance.sourceName || normalized.source_name;
+  const observationKey = crypto.createHash('sha256')
+    .update(sourceId
+      ? `${sourceId}:${normalized.source_job_id}`
+      : `${sourceKind}:${provenance.userId || ''}:${sourceName}:${normalized.source_job_id}`)
+    .digest('hex');
   const [observation, created] = await JobObservation.findOrCreate({
-    where: { source_id: source.id, source_job_id: normalized.source_job_id },
+    where: sourceId ? { source_id: sourceId, source_job_id: normalized.source_job_id } : { observation_key: observationKey },
     defaults: {
       job_id: job.id,
-      source_id: source.id,
+      source_id: sourceId,
+      source_kind: sourceKind,
+      source_name: sourceName,
+      submitted_by_user_id: provenance.userId || null,
+      observation_key: observationKey,
       source_job_id: normalized.source_job_id,
       source_url: normalized.source_url,
       first_seen_at: now,
@@ -152,9 +170,9 @@ async function saveObservation(source, job, normalized, now) {
   return observation;
 }
 
-async function saveNormalizedJob(source, normalized, now) {
+async function saveNormalizedJob(source, normalized, now = new Date(), provenance = {}) {
   let job = await Job.findOne({ where: { source_name: normalized.source_name, source_job_id: normalized.source_job_id } });
-  if (!job) job = await Job.findOne({ where: { source_url: normalized.source_url } });
+  if (!job && normalized.source_url) job = await Job.findOne({ where: { source_url: normalized.source_url } });
   const values = makeJobValues(normalized, job, now);
   let created = false;
   if (job) await job.update(values);
@@ -169,16 +187,18 @@ async function saveNormalizedJob(source, normalized, now) {
       await job.update(makeJobValues(normalized, job, now));
     }
   }
-  await saveObservation(source, job, normalized, now);
+  await saveObservation(source, job, normalized, now, provenance);
   await recordPossibleDuplicates(job);
   return { job, created };
 }
 
 async function getProfiles() {
-  return loadProfiles();
+  return loadDiscoveryProfiles();
 }
 
 async function scanSourceLocked(source, runType, providers) {
+  const scanStartedAt = Date.now();
+  console.info('[discovery][source] Scan started.', { sourceId: source.id, sourceType: source.source_type, runType });
   if (!sourceIsApproved(source)) {
     throw new AppError(403, 'DISCOVERY_SOURCE_NOT_APPROVED', 'Only enabled sources with an approved permission reference can be scanned.');
   }
@@ -191,18 +211,42 @@ async function scanSourceLocked(source, runType, providers) {
   const run = await DiscoveryRun.create({ run_type: runType, status: 'running', started_at: new Date() });
   const now = new Date();
   try {
-    const rawJobs = await provider.fetchJobs(source);
+    const requestLimit = Math.min(source.request_limit_per_run || settings.maxSourceRequestsPerRun, settings.maxSourceRequestsPerRun);
+    console.info('[discovery][source] Provider fetch started.', {
+      sourceId: source.id,
+      sourceType: source.source_type,
+      requestLimit,
+    });
+    const fetched = await provider.fetchJobs(source, { checkpoint, requestLimit });
+    const rawJobs = Array.isArray(fetched) ? fetched : (Array.isArray(fetched?.jobs) ? fetched.jobs : []);
+    const apiRequests = Array.isArray(fetched) ? 1 : (Number.isSafeInteger(fetched?.apiRequests) ? fetched.apiRequests : 1);
+    if (apiRequests > requestLimit) throw new AppError(429, 'SOURCE_REQUEST_LIMIT_EXCEEDED', 'The source exceeded its configured request limit.');
+    const boundedJobs = rawJobs.slice(0, Math.min(source.result_limit_per_run || settings.maxSourceResultsPerRun, settings.maxSourceResultsPerRun));
+    console.info('[discovery][source] Provider fetch completed.', {
+      sourceId: source.id,
+      sourceType: source.source_type,
+      apiRequests,
+      resultsReceived: rawJobs.length,
+      resultsWithinLimit: boundedJobs.length,
+    });
     const profiles = await getProfiles();
     let jobsSaved = 0;
     let processed = 0;
-    for (const rawJob of rawJobs) {
-      const normalized = normalizeAtsJob(rawJob, source);
+    for (const rawJob of boundedJobs) {
+      const normalized = ATS_SOURCE_TYPES.includes(source.source_type)
+        ? normalizeAtsJob(rawJob, source)
+        : normalizeExternalJob(rawJob, source);
       if (!normalized) continue;
       const saved = await saveNormalizedJob(source, normalized, now);
       processed += 1;
       if (saved.created) jobsSaved += 1;
-      await persistMatches(profiles, saved.job, 'job');
+      if (saved.job.verification_status === 'verified_from_source') await persistMatches(profiles, saved.job, 'job');
     }
+    const retentionDays = Number.isSafeInteger(source.retention_days) && source.retention_days > 0
+      ? source.retention_days
+      : settings.defaultSourceRetentionDays;
+    const retentionCutoff = new Date(now.getTime() - retentionDays * 24 * 60 * 60 * 1000);
+    await JobObservation.destroy({ where: { source_id: source.id, last_seen_at: { [Op.lt]: retentionCutoff } } });
     await checkpoint.update({
       last_success_at: now,
       next_run_at: new Date(now.getTime() + checkpointDelayMs(source, 0)),
@@ -213,13 +257,24 @@ async function scanSourceLocked(source, runType, providers) {
     await source.update({ last_scanned_at: now, last_error_code: null });
     await run.update({
       status: 'succeeded',
-      api_requests: 1,
-      results_seen: rawJobs.length,
+      api_requests: apiRequests,
+      results_seen: boundedJobs.length,
       pages_processed: processed,
       jobs_saved: jobsSaved,
       finished_at: new Date(),
     });
-    return { sourceId: source.id, sourceKey: source.source_key, status: 'succeeded', resultsSeen: rawJobs.length, jobsProcessed: processed, jobsSaved };
+    console.info('[discovery][source] Scan completed.', {
+      sourceId: source.id,
+      sourceType: source.source_type,
+      runType,
+      status: 'succeeded',
+      apiRequests,
+      resultsSeen: boundedJobs.length,
+      jobsProcessed: processed,
+      jobsSaved,
+      durationMs: Date.now() - scanStartedAt,
+    });
+    return { sourceId: source.id, sourceKey: source.source_key, status: 'succeeded', apiRequests, resultsSeen: boundedJobs.length, jobsProcessed: processed, jobsSaved };
   } catch (error) {
     const code = typeof error?.code === 'string' && /^[A-Z0-9_]{2,64}$/.test(error.code) ? error.code : 'SOURCE_SCAN_FAILED';
     const failureCount = checkpoint.failure_count + 1;
@@ -232,7 +287,15 @@ async function scanSourceLocked(source, runType, providers) {
     }).catch(() => {});
     await source.update({ last_scanned_at: new Date(), last_error_code: code }).catch(() => {});
     await run.update({ status: 'failed', error_code: code, finished_at: new Date() }).catch(() => {});
-    console.error('[discovery] ATS source scan failed:', source.source_key, code);
+    console.error('[discovery][source] Scan failed.', {
+      sourceId: source.id,
+      sourceType: source.source_type,
+      runType,
+      code,
+      failureCount,
+      retryDelayMs: retryDelay,
+      durationMs: Date.now() - scanStartedAt,
+    });
     return { sourceId: source.id, sourceKey: source.source_key, status: 'failed', errorCode: code };
   }
 }
@@ -255,15 +318,28 @@ async function runRegisteredSources({ runType = 'manual', sourceId = null, provi
   const dueSources = runType === 'scheduled'
     ? sources.filter((source) => !source.checkpoint?.next_run_at || new Date(source.checkpoint.next_run_at) <= now)
     : sources;
-  if (dueSources.length === 0) return { status: 'skipped', sourceRuns: [] };
+  if (dueSources.length === 0) {
+    if (runType === 'manual') console.info('[discovery][source] Manual source sweep skipped because no enabled approved sources are available.');
+    return { status: 'skipped', sourceRuns: [] };
+  }
 
+  console.info('[discovery][source] Source sweep started.', { runType, enabledSources: sources.length, dueSources: dueSources.length });
   const sourceRuns = [];
   for (const source of dueSources) {
     const result = await withDiscoveryLock(() => scanSourceLocked(source, runType, providers));
     sourceRuns.push(result);
   }
   const hasFailure = sourceRuns.some((run) => run.status === 'failed');
-  return { status: hasFailure ? 'partial' : 'succeeded', sourceRuns };
+  const status = hasFailure ? 'partial' : 'succeeded';
+  console.info('[discovery][source] Source sweep completed.', {
+    runType,
+    status,
+    sourcesRun: sourceRuns.length,
+    sourcesSucceeded: sourceRuns.filter((run) => run.status === 'succeeded').length,
+    sourcesFailed: sourceRuns.filter((run) => run.status === 'failed').length,
+    jobsSaved: sourceRuns.reduce((total, sourceRun) => total + (Number.isSafeInteger(sourceRun.jobsSaved) ? sourceRun.jobsSaved : 0), 0),
+  });
+  return { status, sourceRuns };
 }
 
 async function getSourceSummary() {

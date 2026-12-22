@@ -314,7 +314,7 @@ function validateAndNormalizeExtraction(rawValue, parsedText) {
   });
 
   return {
-    schema_version: 1,
+    schema_version: 2,
     personal_details: {
       full_name: field(personal.full_name, 'Full name'),
       email,
@@ -331,6 +331,8 @@ function validateAndNormalizeExtraction(rawValue, parsedText) {
     education,
     projects,
     certifications,
+    preferred_roles: validatedItems(raw.preferred_roles, parsedText, warnings, 'Preferred roles'),
+    preferred_locations: validatedItems(raw.preferred_locations, parsedText, warnings, 'Preferred locations'),
     suggested_roles: validatedItems(raw.suggested_roles, parsedText, warnings, 'Suggested roles'),
     calculated_experience: {
       total_experience_months: experienceField(experienceTotals.total),

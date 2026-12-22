@@ -1,6 +1,7 @@
 'use strict';
 
 const crypto = require('node:crypto');
+const { EMAIL_INTENT_QUERY_TEMPLATES } = require('../../constants/discovery-constants');
 
 const DEFAULT_ROLES = Object.freeze([
   'Software Developer', 'Software Engineer', 'Java Developer', 'Backend Developer',
@@ -8,10 +9,7 @@ const DEFAULT_ROLES = Object.freeze([
   'Data Analyst', 'QA Engineer', 'DevOps Engineer', 'Business Analyst',
 ]);
 
-const EMAIL_PHRASES = Object.freeze([
-  '"send your resume to"', '"email your CV"', '"share your updated resume"',
-  '"apply by sending your resume"', '"interested candidates can mail"', '"contact HR at"',
-]);
+const EMAIL_PHRASES = EMAIL_INTENT_QUERY_TEMPLATES;
 const DRIVE_PHRASES = Object.freeze(['"walk-in drive"', '"walk-in interview"', '"off-campus drive"']);
 
 const ROLE_SYNONYMS = Object.freeze({
