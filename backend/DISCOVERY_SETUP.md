@@ -2,6 +2,12 @@
 
 The discovery worker searches authorized sources for email-application jobs, employer portal listings, and walk-in/off-campus drives. It verifies extracted fields against page text, stores structured facts and source links, flags likely duplicate pairs for admin review, scores jobs against confirmed profiles, and creates in-app alerts. Gmail application delivery uses a separate send-only connection and versioned user consent; discovery does not send messages.
 
+## Discovery run metrics (Phase 6F.1)
+
+Each provider search, Tavily extraction, Brave persistent run, and approved registered-source scan stores its counters on `discovery_runs`. `results_returned` counts raw results returned by search/feed sources, including repeated URLs; `unique_jobs_discovered` and `walkin_drives` count distinct persisted opportunity IDs observed in that run; `jobs_saved` and `drives_saved` count only newly inserted canonical records. `duplicate_candidates` counts newly created review pairs, not confirmed duplicates. `verified_jobs` means source evidence passed validation and does not claim employer legitimacy. `fresh_jobs` uses the configured publication timestamp precision and freshness windows; missing or uncertain dates do not count as fresh. Tavily credits are recorded on the provider run; Brave transient previews are never persisted as discovery runs.
+
+Metrics added by the Phase 6F.1 migration are nullable on legacy rows because earlier runs did not record enough evidence to reconstruct them. A `NULL` historical metric means “not measured”; newly instrumented empty runs store zero. Apply pending migrations before starting the updated backend.
+
 ## Brave Search API data rights
 
 The global `DISCOVERY_ENABLED` switch is controlled in `src/constants/discovery-constants.js`. Keep `BRAVE_STORAGE_RIGHTS_CONFIRMED=false` unless Brave has given you written rights for the planned persistence and processing. Brave's current terms prohibit retaining Search API data and creating derivative works without an applicable agreement. Included monthly credits do not grant storage rights. See [Brave API terms](https://api-dashboard.search.brave.com/terms-of-service) and [Brave API help](https://api-dashboard.search.brave.com/documentation/resources/help-feedback).

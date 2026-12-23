@@ -3,8 +3,19 @@
 const crypto = require('node:crypto');
 const { Op } = require('sequelize');
 const settings = require('../../config/discovery-settings');
-const { DiscoveryProviderUsage, DiscoverySearchResult, sequelize } = require('../../models');
-const { MAX_TAVILY_EXTRACT_URLS, MAX_TAVILY_EXTRACT_RESULTS_PER_RUN, RESTRICTED_SOURCE_HOSTS } = require('../../constants/discovery-constants');
+const {
+  DiscoveryProviderUsage,
+  DiscoverySearchResult,
+  DiscoverySearchResultQuery,
+  DiscoverySearchQuery,
+  sequelize,
+} = require('../../models');
+const {
+  DISCOVERY_RETRYABLE_SOURCE_ERROR_CODES,
+  MAX_TAVILY_EXTRACT_URLS,
+  MAX_TAVILY_EXTRACT_RESULTS_PER_RUN,
+  RESTRICTED_SOURCE_HOSTS,
+} = require('../../constants/discovery-constants');
 const { extractPageContent, ContentExtractionError, isAllowedSourceHost, isBlockedHost, normalizeSourceUrl } = require('./content-extractor');
 const { createTavilyExtractProvider } = require('./providers/tavily-extract-provider');
 const { normalizeJobPosting } = require('./normalize-job-posting');
@@ -13,6 +24,7 @@ const { extractOpportunity, OpportunityExtractionError } = require('./opportunit
 const { validateExtraction } = require('./opportunity-validator');
 const { saveNormalizedJob } = require('./multi-source-service');
 const discoveryService = require('./discovery-service');
+const { createDiscoveryRunMetrics } = require('./discovery-run-metrics');
 
 function currentMonth(now) {
   return `${now.getUTCFullYear()}-${String(now.getUTCMonth() + 1).padStart(2, '0')}-01`;
@@ -125,6 +137,8 @@ function jobFromValidatedOpportunity(opportunity, page, overrides = {}) {
 function createSearchResultIngestionService({
   provider = null,
   resultModel = DiscoverySearchResult,
+  resultQueryModel = DiscoverySearchResultQuery,
+  queryModel = DiscoverySearchQuery,
   settings: extractionSettings = settings,
   now = () => new Date(),
 } = {}) {
@@ -151,8 +165,8 @@ function createSearchResultIngestionService({
       .find(Boolean);
     if (normalizedJsonLd) {
       const saved = await saveNormalizedJob(null, normalizedJsonLd, now(), { sourceKind: 'tavily_search', sourceName: normalizedJsonLd.source_name });
-      await discoveryService.persistMatches(profiles, saved.job, 'job');
-      return saved.job;
+      const matchSummary = await discoveryService.persistMatches(profiles, saved.job, 'job');
+      return { ...saved, matchSummary };
     }
 
     const extracted = await extractOpportunity(pageForExtraction);
@@ -170,18 +184,24 @@ function createSearchResultIngestionService({
       sourceKind: 'tavily_search',
       sourceName: normalized.source_name,
     });
-    await discoveryService.persistMatches(profiles, saved.job, 'job');
-    return saved.job;
+    const matchSummary = await discoveryService.persistMatches(profiles, saved.job, 'job');
+    return { ...saved, matchSummary };
   }
 
-  async function processPendingResults({ limit = MAX_TAVILY_EXTRACT_RESULTS_PER_RUN, profiles = null } = {}) {
-    const ingestionStartedAt = Date.now();
+  async function processPendingResults({ limit = MAX_TAVILY_EXTRACT_RESULTS_PER_RUN, profiles = null, metrics = null, runId = null } = {}) {
+    const ingestionStartedAt = now();
     if (!config.enabled || extractProvider.configured === false) {
       console.info('[discovery][ingestion] Tavily ingestion skipped because extraction is disabled or unconfigured.');
       return { status: 'skipped', code: 'TAVILY_EXTRACT_DISABLED', requests: 0, resultsProcessed: 0, jobsSaved: 0 };
     }
     const maximum = Math.max(1, Math.min(Number.isSafeInteger(limit) ? limit : extractionSettings.tavilyExtractResultsPerRun, extractionSettings.tavilyExtractResultsPerRun, MAX_TAVILY_EXTRACT_RESULTS_PER_RUN));
-    const at = now();
+    const at = ingestionStartedAt;
+    const runMetrics = metrics || createDiscoveryRunMetrics({
+      provider: 'tavily',
+      startedAt: ingestionStartedAt,
+      freshHours: extractionSettings.freshHours,
+      recentDays: extractionSettings.recentDays,
+    });
     const staleBefore = new Date(at.getTime() - 15 * 60 * 1000);
     const refreshBefore = new Date(at.getTime() - extractionSettings.staleAfterDays * 24 * 60 * 60 * 1000);
     const retentionCutoff = new Date(at.getTime() - extractionSettings.searchResultRetentionDays * 24 * 60 * 60 * 1000);
@@ -212,7 +232,43 @@ function createSearchResultIngestionService({
     });
     const eligible = results.filter(safeSourceResult);
     const rejected = results.filter((result) => !safeSourceResult(result));
+    if (rejected.length > 0) runMetrics.recordRejectedResult(rejected.length);
     for (const result of rejected) await result.update({ ingestion_status: 'ignored', last_ingestion_error_code: 'SOURCE_HOST_NOT_APPROVED', last_ingestion_attempt_at: at });
+    const queryGroupsByResult = new Map();
+    if (runId && eligible.length > 0) {
+      const resultIds = eligible.map((result) => result.id);
+      const associations = await resultQueryModel.findAll({
+        where: { search_result_id: { [Op.in]: resultIds }, provider: 'tavily' },
+        attributes: ['search_result_id', 'query_hash', 'cohort_hash', 'query_kind'],
+      });
+      for (const association of associations) {
+        if (!queryGroupsByResult.has(association.search_result_id)) queryGroupsByResult.set(association.search_result_id, []);
+        queryGroupsByResult.get(association.search_result_id).push({
+          queryHash: association.query_hash,
+          cohortHash: association.cohort_hash,
+          queryKind: association.query_kind,
+        });
+      }
+      const missingHashes = eligible.filter((result) => !queryGroupsByResult.has(result.id))
+        .map((result) => result.query_hash).filter(Boolean);
+      if (missingHashes.length > 0) {
+        const histories = await queryModel.findAll({
+          where: { provider: 'tavily', query_hash: { [Op.in]: [...new Set(missingHashes)] } },
+          attributes: ['query_hash', 'cohort_hash', 'query_kind'],
+        });
+        const historyByHash = new Map(histories.map((item) => [item.query_hash, item]));
+        for (const result of eligible) {
+          if (queryGroupsByResult.has(result.id) || !result.query_hash) continue;
+          const history = historyByHash.get(result.query_hash);
+          queryGroupsByResult.set(result.id, [{
+            queryHash: result.query_hash,
+            cohortHash: history?.cohort_hash || null,
+            queryKind: history?.query_kind || 'unknown',
+          }]);
+        }
+      }
+    }
+    const groupsForResult = (result) => queryGroupsByResult.get(result.id) || [];
     console.info('[discovery][ingestion] Tavily ingestion started.', {
       candidateResults: results.length,
       eligibleResults: eligible.length,
@@ -232,6 +288,9 @@ function createSearchResultIngestionService({
       console.info('[discovery][ingestion] Extract batch started.', { batchNumber, batchTotal, resultCount: batch.length });
       const pages = [];
       for (const result of batch) {
+        const queryGroups = groupsForResult(result);
+        runMetrics.recordExtractionAttempt(queryGroups);
+        runMetrics.recordApiRequests();
         try {
           console.info('[discovery][ingestion] Source page fetch started.', {
             resultId: result.id,
@@ -249,7 +308,9 @@ function createSearchResultIngestionService({
           });
         } catch (error) {
           const attempts = (result.ingestion_attempts || 0) + 1;
-          const retryable = error instanceof ContentExtractionError && ['SOURCE_TIMEOUT', 'SOURCE_FETCH_FAILED', 'SOURCE_HTTP_ERROR', 'SOURCE_DNS_FAILED'].includes(error.code) && attempts < 6;
+          const retryable = error instanceof ContentExtractionError
+            && DISCOVERY_RETRYABLE_SOURCE_ERROR_CODES.includes(error.code)
+            && attempts < 6;
           await result.update({
             ingestion_status: retryable ? 'failed' : 'ignored',
             ingestion_attempts: attempts,
@@ -257,6 +318,10 @@ function createSearchResultIngestionService({
             last_ingestion_attempt_at: at,
             next_ingestion_at: retryable ? nextAttempt(attempts, at) : null,
           });
+          if (retryable) runMetrics.recordProviderFailure();
+          else runMetrics.recordRejectedResult(1, queryGroups);
+          runMetrics.recordFailedRequest();
+          runMetrics.recordQueryProviderFailure(queryGroups);
           console.warn('[discovery][ingestion] Source page could not be fetched.', {
             resultId: result.id,
             code: error?.code || 'SOURCE_FETCH_FAILED',
@@ -273,12 +338,21 @@ function createSearchResultIngestionService({
       const allowed = await reserveExtractBudget({ credits: estimate, now: at, config });
       if (!allowed) {
         console.warn('[discovery][ingestion] Extract batch stopped because the monthly budget is exhausted.', { batchNumber, requests, resultsProcessed, jobsSaved, failures });
-        return { status: 'partial', code: 'TAVILY_EXTRACT_BUDGET_EXHAUSTED', requests, resultsProcessed, jobsSaved, failures };
+        return {
+          status: 'partial',
+          code: 'TAVILY_EXTRACT_BUDGET_EXHAUSTED',
+          requests,
+          resultsProcessed,
+          jobsSaved,
+          failures,
+          metrics: runMetrics.snapshot(now()),
+        };
       }
       for (const { result } of pages) await result.update({ ingestion_status: 'running', ingestion_attempts: (result.ingestion_attempts || 0) + 1, last_ingestion_attempt_at: at });
 
       let extracted;
       try {
+        runMetrics.recordApiRequests();
         console.info('[discovery][ingestion] Tavily extract request started.', {
           batchNumber,
           requestedPages: pages.length,
@@ -290,6 +364,7 @@ function createSearchResultIngestionService({
           ? Math.max(extracted.credits || 0, estimate)
           : (Number.isSafeInteger(extracted.credits) ? extracted.credits : estimate);
         await settleExtractBudget({ credits: charged, reservedCredits: estimate, now: at });
+        runMetrics.recordCreditsConsumed(charged);
         console.info('[discovery][ingestion] Extract batch response received.', {
           batchNumber,
           requestedPages: pages.length,
@@ -299,6 +374,10 @@ function createSearchResultIngestionService({
       } catch (error) {
         const retryable = error?.retryable === true;
         await settleExtractBudget({ credits: retryable ? estimate : 0, reservedCredits: estimate, now: at });
+        runMetrics.recordProviderFailure();
+        runMetrics.recordFailedRequest();
+        for (const { result } of pages) runMetrics.recordQueryProviderFailure(groupsForResult(result));
+        if (retryable) runMetrics.recordCreditsConsumed(estimate);
         failures += 1;
         for (const { result } of pages) {
           const attempts = result.ingestion_attempts || 1;
@@ -315,7 +394,15 @@ function createSearchResultIngestionService({
           retryable,
           pages: pages.length,
         });
-        if (!retryable) return { status: 'partial', code: error?.code || 'TAVILY_EXTRACT_FAILED', requests, resultsProcessed, jobsSaved, failures };
+        if (!retryable) return {
+          status: 'partial',
+          code: error?.code || 'TAVILY_EXTRACT_FAILED',
+          requests,
+          resultsProcessed,
+          jobsSaved,
+          failures,
+          metrics: runMetrics.snapshot(now()),
+        };
         continue;
       }
 
@@ -334,11 +421,15 @@ function createSearchResultIngestionService({
             next_ingestion_at: retryable ? nextAttempt(attempts, at) : null,
           });
           failures += 1;
+          runMetrics.recordProviderFailure();
+          runMetrics.recordQueryProviderFailure(groupsForResult(result));
           console.warn('[discovery][ingestion] Extract response omitted a requested page.', { resultId: result.id, retryable });
           continue;
         }
         try {
-          const job = await processResult({ ...result, page }, content, loadedProfiles);
+          const saved = await processResult({ ...result, page }, content, loadedProfiles);
+          const job = saved?.job || null;
+          const queryGroups = groupsForResult(result);
           await result.update({
             ingestion_status: job ? 'succeeded' : 'ignored',
             last_ingestion_error_code: null,
@@ -347,8 +438,41 @@ function createSearchResultIngestionService({
             canonical_job_id: job?.id || null,
           });
           resultsProcessed += 1;
-          if (job) jobsSaved += 1;
-          console.info('[discovery][ingestion] Result processed.', { resultId: result.id, status: job ? 'succeeded' : 'ignored', canonicalJobSaved: Boolean(job) });
+          runMetrics.recordPageProcessed();
+          if (saved) {
+            runMetrics.recordExtractionSuccess(queryGroups);
+            if (saved.created) jobsSaved += 1;
+            runMetrics.recordOpportunity({
+              id: job.id,
+              created: saved.created,
+              verificationStatus: job.verification_status,
+              postedAt: job.posted_at,
+              postedAtPrecision: job.posted_at_precision,
+              applicationMethod: job.application_method,
+              hrEmail: job.hr_email,
+              applicationUrl: job.application_url,
+              duplicateCandidates: saved.duplicateCandidates,
+              evaluatedMatches: saved.matchSummary?.evaluations || [],
+            });
+            runMetrics.recordQueryOpportunity(queryGroups, {
+              id: job.id,
+              verificationStatus: job.verification_status,
+              postedAt: job.posted_at,
+              postedAtPrecision: job.posted_at_precision,
+              applicationMethod: job.application_method,
+              hrEmail: job.hr_email,
+              duplicateCandidates: saved.duplicateCandidates,
+              evaluatedMatches: saved.matchSummary?.evaluations || [],
+            });
+          } else {
+            runMetrics.recordRejectedResult(1, queryGroups);
+          }
+          console.info('[discovery][ingestion] Result processed.', {
+            resultId: result.id,
+            status: job ? 'succeeded' : 'ignored',
+            canonicalJobFound: Boolean(job),
+            newJobCreated: Boolean(saved?.created),
+          });
         } catch (error) {
           const attempts = result.ingestion_attempts || 1;
           const retryable = error instanceof OpportunityExtractionError && error.retryable && attempts < 6;
@@ -358,6 +482,12 @@ function createSearchResultIngestionService({
             next_ingestion_at: retryable ? nextAttempt(attempts, at) : null,
           });
           failures += 1;
+          if (error instanceof OpportunityExtractionError) {
+            if (retryable || ['OPENAI_AUTH_FAILED', 'OPENAI_NOT_CONFIGURED'].includes(error.code)) {
+              runMetrics.recordProviderFailure();
+              runMetrics.recordQueryProviderFailure(groupsForResult(result));
+            } else runMetrics.recordRejectedResult(1, groupsForResult(result));
+          }
           console.error('[discovery][ingestion] Result processing failed.', {
             resultId: result.id,
             code: typeof error?.code === 'string' ? error.code.slice(0, 64) : 'SEARCH_RESULT_INGESTION_FAILED',
@@ -372,10 +502,18 @@ function createSearchResultIngestionService({
         first_seen_at: { [Op.lt]: retentionCutoff },
       },
     });
-    const result = { status: failures ? 'partial' : 'succeeded', requests, resultsProcessed, jobsSaved, failures };
+    const finishedAt = now();
+    const result = {
+      status: failures ? 'partial' : 'succeeded',
+      requests,
+      resultsProcessed,
+      jobsSaved,
+      failures,
+      metrics: runMetrics.snapshot(finishedAt),
+    };
     console.info('[discovery][ingestion] Tavily ingestion completed.', {
       ...result,
-      durationMs: Date.now() - ingestionStartedAt,
+      durationMs: finishedAt.getTime() - ingestionStartedAt.getTime(),
     });
     return result;
   }

@@ -8,12 +8,77 @@ const DISCOVERY_SOURCE_TYPES = Object.freeze([
   'jooble',
   'hacker_news',
 ]);
+const DISCOVERY_PROVIDER_TYPES = Object.freeze(['tavily', 'brave', ...DISCOVERY_SOURCE_TYPES]);
+const DISCOVERY_RUN_METRIC_FIELDS = Object.freeze([
+  'provider',
+  'source_id',
+  'api_requests',
+  'results_seen',
+  'pages_processed',
+  'jobs_saved',
+  'drives_saved',
+  'queries_executed',
+  'results_returned',
+  'unique_jobs_discovered',
+  'verified_jobs',
+  'fresh_jobs',
+  'email_application_jobs',
+  'portal_application_jobs',
+  'walkin_drives',
+  'duplicate_candidates',
+  'rejected_results',
+  'provider_failures',
+  'failed_requests',
+  'credits_consumed',
+  'extraction_attempts',
+  'extraction_successes',
+  'jobs_with_duplicate_candidate',
+  'evaluated_matches',
+  'relevant_matches',
+  'duration_ms',
+]);
+const DISCOVERY_QUERY_METRIC_FIELDS = Object.freeze([
+  'queries_attempted',
+  'results_returned',
+  'failed_requests',
+  'extraction_attempts',
+  'extraction_successes',
+  'verified_jobs',
+  'fresh_verified_jobs',
+  'email_application_jobs',
+  'duplicate_candidates',
+  'jobs_with_duplicate_candidate',
+  'rejected_results',
+  'evaluated_matches',
+  'relevant_matches',
+  'credits_consumed',
+]);
+const DISCOVERY_QUERY_COHORT_NONE = '0000000000000000000000000000000000000000000000000000000000000000';
+const DISCOVERY_QUERY_OPTIMIZATION_MIN_RUNS = 3;
+const DISCOVERY_QUERY_OPTIMIZATION_MIN_RESULTS = 20;
+const DISCOVERY_QUERY_OPTIMIZATION_MAX_ADJUSTMENT = 12;
+const DISCOVERY_QUERY_EXPLORATION_SHARE = 0.2;
+const DISCOVERY_QUERY_CANDIDATE_POOL_MULTIPLIER = 4;
+const DISCOVERY_QUERY_CANDIDATE_POOL_MAX = 200;
+const DISCOVERY_HEALTH_STATUSES = Object.freeze([
+  'healthy', 'degraded', 'failed', 'backoff', 'disabled', 'pending_review', 'blocked', 'not_configured', 'never_scanned',
+]);
+const DISCOVERY_DASHBOARD_PERIODS = Object.freeze(['today', '24h', '7d', '30d', 'custom']);
+const DISCOVERY_DASHBOARD_MAX_RANGE_DAYS = 90;
+const DISCOVERY_DASHBOARD_DEFAULT_PAGE_SIZE = 25;
+const DISCOVERY_DASHBOARD_MAX_PAGE_SIZE = 100;
 
 const ATS_SOURCE_TYPES = Object.freeze(['greenhouse', 'lever', 'ashby']);
 const AUTHORIZED_FEED_SOURCE_TYPES = Object.freeze(['rss', 'jooble', 'hacker_news']);
 const SEARCH_RESULT_TYPES = Object.freeze(['job_posting', 'career_page', 'ats_board', 'unknown']);
 const SEARCH_RESULT_INGESTION_STATUSES = Object.freeze(['pending', 'running', 'succeeded', 'ignored', 'failed']);
 const JOB_OBSERVATION_KINDS = Object.freeze(['registered_source', 'tavily_search', 'user_submission']);
+const DISCOVERY_RETRYABLE_SOURCE_ERROR_CODES = Object.freeze([
+  'SOURCE_TIMEOUT',
+  'SOURCE_FETCH_FAILED',
+  'SOURCE_HTTP_ERROR',
+  'SOURCE_DNS_FAILED',
+]);
 
 const MAX_SOURCE_REQUESTS_PER_RUN = 20;
 const MAX_SOURCE_RESULTS_PER_RUN = 500;
@@ -59,6 +124,22 @@ const EMAIL_INTENT_QUERY_TEMPLATES = Object.freeze([
 module.exports = Object.freeze({
   ATS_SOURCE_TYPES,
   AUTHORIZED_FEED_SOURCE_TYPES,
+  DISCOVERY_PROVIDER_TYPES,
+  DISCOVERY_QUERY_COHORT_NONE,
+  DISCOVERY_QUERY_EXPLORATION_SHARE,
+  DISCOVERY_QUERY_CANDIDATE_POOL_MULTIPLIER,
+  DISCOVERY_QUERY_CANDIDATE_POOL_MAX,
+  DISCOVERY_QUERY_METRIC_FIELDS,
+  DISCOVERY_QUERY_OPTIMIZATION_MAX_ADJUSTMENT,
+  DISCOVERY_QUERY_OPTIMIZATION_MIN_RESULTS,
+  DISCOVERY_QUERY_OPTIMIZATION_MIN_RUNS,
+  DISCOVERY_HEALTH_STATUSES,
+  DISCOVERY_DASHBOARD_PERIODS,
+  DISCOVERY_DASHBOARD_MAX_RANGE_DAYS,
+  DISCOVERY_DASHBOARD_DEFAULT_PAGE_SIZE,
+  DISCOVERY_DASHBOARD_MAX_PAGE_SIZE,
+  DISCOVERY_RUN_METRIC_FIELDS,
+  DISCOVERY_RETRYABLE_SOURCE_ERROR_CODES,
   DISCOVERY_AUTO_RUN_INTERVAL_MS,
   DISCOVERY_ADMIN_EMAIL,
   DISCOVERY_ENABLED,

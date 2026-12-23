@@ -38,6 +38,34 @@ export const discoveryApi = {
     const response = await authApi.authenticatedRequest('/api/discovery/status')
     return response.data
   },
+  async discoveryDashboard(query = {}) {
+    const response = await authApi.authenticatedRequest(`/api/discovery/dashboard${queryString(query)}`)
+    return response.data
+  },
+  async discoveryRuns(query = {}) {
+    const response = await authApi.authenticatedRequest(`/api/discovery/runs${queryString(query)}`)
+    return response.data
+  },
+  async discoveryRun(runId) {
+    const response = await authApi.authenticatedRequest(`/api/discovery/runs/${encodeURIComponent(runId)}`)
+    return response.data
+  },
+  async discoveryProviderMetrics(query = {}) {
+    const response = await authApi.authenticatedRequest(`/api/discovery/metrics/providers${queryString(query)}`)
+    return response.data
+  },
+  async discoveryQueryMetrics(query = {}) {
+    const response = await authApi.authenticatedRequest(`/api/discovery/metrics/queries${queryString(query)}`)
+    return response.data
+  },
+  async discoveryCoverage(query = {}) {
+    const response = await authApi.authenticatedRequest(`/api/discovery/metrics/coverage${queryString(query)}`)
+    return response.data
+  },
+  async discoveryHealth() {
+    const response = await authApi.authenticatedRequest('/api/discovery/metrics/health')
+    return response.data
+  },
   async discoverySources() {
     const response = await authApi.authenticatedRequest('/api/discovery/sources')
     return response.data

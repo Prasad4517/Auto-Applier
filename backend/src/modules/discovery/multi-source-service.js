@@ -11,6 +11,7 @@ const { normalizeAtsJob } = require('./normalize-ats-job');
 const { normalizeExternalJob } = require('./normalize-external-job');
 const { recordPossibleDuplicates } = require('./duplicate-review-service');
 const { ATS_SOURCE_TYPES } = require('../../constants/discovery-constants');
+const { createDiscoveryRunMetrics } = require('./discovery-run-metrics');
 
 const LOCK_NAME = 'auto_applier_discovery_v1';
 
@@ -188,8 +189,8 @@ async function saveNormalizedJob(source, normalized, now = new Date(), provenanc
     }
   }
   await saveObservation(source, job, normalized, now, provenance);
-  await recordPossibleDuplicates(job);
-  return { job, created };
+  const duplicateCandidates = await recordPossibleDuplicates(job);
+  return { job, created, duplicateCandidates };
 }
 
 async function getProfiles() {
@@ -198,6 +199,13 @@ async function getProfiles() {
 
 async function scanSourceLocked(source, runType, providers) {
   const scanStartedAt = Date.now();
+  const runMetrics = createDiscoveryRunMetrics({
+    provider: source.source_type,
+    sourceId: source.id,
+    startedAt: new Date(scanStartedAt),
+    freshHours: settings.freshHours,
+    recentDays: settings.recentDays,
+  });
   console.info('[discovery][source] Scan started.', { sourceId: source.id, sourceType: source.source_type, runType });
   if (!sourceIsApproved(source)) {
     throw new AppError(403, 'DISCOVERY_SOURCE_NOT_APPROVED', 'Only enabled sources with an approved permission reference can be scanned.');
@@ -208,8 +216,16 @@ async function scanSourceLocked(source, runType, providers) {
     where: { source_id: source.id },
     defaults: { source_id: source.id, updated_at: new Date() },
   });
-  const run = await DiscoveryRun.create({ run_type: runType, status: 'running', started_at: new Date() });
+  const run = await DiscoveryRun.create({
+    provider: source.source_type,
+    source_id: source.id,
+    run_type: runType,
+    status: 'running',
+    started_at: new Date(scanStartedAt),
+  });
   const now = new Date();
+  let providerCallStarted = false;
+  let providerFetchCompleted = false;
   try {
     const requestLimit = Math.min(source.request_limit_per_run || settings.maxSourceRequestsPerRun, settings.maxSourceRequestsPerRun);
     console.info('[discovery][source] Provider fetch started.', {
@@ -217,9 +233,14 @@ async function scanSourceLocked(source, runType, providers) {
       sourceType: source.source_type,
       requestLimit,
     });
+    providerCallStarted = true;
+    runMetrics.recordApiRequests();
     const fetched = await provider.fetchJobs(source, { checkpoint, requestLimit });
+    providerFetchCompleted = true;
     const rawJobs = Array.isArray(fetched) ? fetched : (Array.isArray(fetched?.jobs) ? fetched.jobs : []);
     const apiRequests = Array.isArray(fetched) ? 1 : (Number.isSafeInteger(fetched?.apiRequests) ? fetched.apiRequests : 1);
+    if (apiRequests > 1) runMetrics.recordApiRequests(apiRequests - 1);
+    runMetrics.recordResultsReturned(rawJobs.length);
     if (apiRequests > requestLimit) throw new AppError(429, 'SOURCE_REQUEST_LIMIT_EXCEEDED', 'The source exceeded its configured request limit.');
     const boundedJobs = rawJobs.slice(0, Math.min(source.result_limit_per_run || settings.maxSourceResultsPerRun, settings.maxSourceResultsPerRun));
     console.info('[discovery][source] Provider fetch completed.', {
@@ -230,16 +251,27 @@ async function scanSourceLocked(source, runType, providers) {
       resultsWithinLimit: boundedJobs.length,
     });
     const profiles = await getProfiles();
-    let jobsSaved = 0;
-    let processed = 0;
     for (const rawJob of boundedJobs) {
       const normalized = ATS_SOURCE_TYPES.includes(source.source_type)
         ? normalizeAtsJob(rawJob, source)
         : normalizeExternalJob(rawJob, source);
-      if (!normalized) continue;
+      if (!normalized) {
+        runMetrics.recordRejectedResult();
+        continue;
+      }
       const saved = await saveNormalizedJob(source, normalized, now);
-      processed += 1;
-      if (saved.created) jobsSaved += 1;
+      runMetrics.recordPageProcessed();
+      runMetrics.recordOpportunity({
+        id: saved.job.id,
+        created: saved.created,
+        verificationStatus: saved.job.verification_status,
+        postedAt: saved.job.posted_at,
+        postedAtPrecision: saved.job.posted_at_precision,
+        applicationMethod: saved.job.application_method,
+        hrEmail: saved.job.hr_email,
+        applicationUrl: saved.job.application_url,
+        duplicateCandidates: saved.duplicateCandidates,
+      });
       if (saved.job.verification_status === 'verified_from_source') await persistMatches(profiles, saved.job, 'job');
     }
     const retentionDays = Number.isSafeInteger(source.retention_days) && source.retention_days > 0
@@ -255,12 +287,10 @@ async function scanSourceLocked(source, runType, providers) {
       updated_at: now,
     });
     await source.update({ last_scanned_at: now, last_error_code: null });
+    const metricValues = runMetrics.snapshot(new Date());
     await run.update({
       status: 'succeeded',
-      api_requests: apiRequests,
-      results_seen: boundedJobs.length,
-      pages_processed: processed,
-      jobs_saved: jobsSaved,
+      ...metricValues,
       finished_at: new Date(),
     });
     console.info('[discovery][source] Scan completed.', {
@@ -269,12 +299,26 @@ async function scanSourceLocked(source, runType, providers) {
       runType,
       status: 'succeeded',
       apiRequests,
-      resultsSeen: boundedJobs.length,
-      jobsProcessed: processed,
-      jobsSaved,
+      resultsSeen: rawJobs.length,
+      jobsProcessed: metricValues.pages_processed,
+      jobsSaved: metricValues.jobs_saved,
+      uniqueJobsDiscovered: metricValues.unique_jobs_discovered,
+      verifiedJobs: metricValues.verified_jobs,
+      freshJobs: metricValues.fresh_jobs,
+      duplicateCandidates: metricValues.duplicate_candidates,
       durationMs: Date.now() - scanStartedAt,
     });
-    return { sourceId: source.id, sourceKey: source.source_key, status: 'succeeded', apiRequests, resultsSeen: boundedJobs.length, jobsProcessed: processed, jobsSaved };
+    return {
+      sourceId: source.id,
+      sourceKey: source.source_key,
+      provider: source.source_type,
+      status: 'succeeded',
+      apiRequests,
+      resultsSeen: rawJobs.length,
+      jobsProcessed: metricValues.pages_processed,
+      jobsSaved: metricValues.jobs_saved,
+      metrics: metricValues,
+    };
   } catch (error) {
     const code = typeof error?.code === 'string' && /^[A-Z0-9_]{2,64}$/.test(error.code) ? error.code : 'SOURCE_SCAN_FAILED';
     const failureCount = checkpoint.failure_count + 1;
@@ -286,7 +330,13 @@ async function scanSourceLocked(source, runType, providers) {
       updated_at: new Date(),
     }).catch(() => {});
     await source.update({ last_scanned_at: new Date(), last_error_code: code }).catch(() => {});
-    await run.update({ status: 'failed', error_code: code, finished_at: new Date() }).catch(() => {});
+    if (providerCallStarted && !providerFetchCompleted) runMetrics.recordProviderFailure();
+    await run.update({
+      status: 'failed',
+      error_code: code,
+      ...runMetrics.snapshot(new Date()),
+      finished_at: new Date(),
+    }).catch(() => {});
     console.error('[discovery][source] Scan failed.', {
       sourceId: source.id,
       sourceType: source.source_type,
@@ -296,7 +346,14 @@ async function scanSourceLocked(source, runType, providers) {
       retryDelayMs: retryDelay,
       durationMs: Date.now() - scanStartedAt,
     });
-    return { sourceId: source.id, sourceKey: source.source_key, status: 'failed', errorCode: code };
+    return {
+      sourceId: source.id,
+      sourceKey: source.source_key,
+      provider: source.source_type,
+      status: 'failed',
+      errorCode: code,
+      metrics: runMetrics.snapshot(new Date()),
+    };
   }
 }
 

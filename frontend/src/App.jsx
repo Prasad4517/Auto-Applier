@@ -14,6 +14,7 @@ import WalkinDrivesPage from './pages/WalkinDrivesPage'
 import ApplicationsPage from './pages/ApplicationsPage'
 import NotificationsPage from './pages/NotificationsPage'
 import SettingsPage from './pages/SettingsPage'
+import DiscoveryDashboardPage from './pages/DiscoveryDashboardPage'
 
 function LoadingScreen() {
   return <main className="loading-screen"><span className="loading-mark" aria-hidden="true" /><p>Opening your workspace…</p></main>
@@ -51,6 +52,7 @@ export default function App() {
       <Route path="/applications" element={<ProtectedRoute><ApplicationsPage /></ProtectedRoute>} />
       <Route path="/notifications" element={<ProtectedRoute><NotificationsPage /></ProtectedRoute>} />
       <Route path="/settings" element={<ProtectedRoute><SettingsPage /></ProtectedRoute>} />
+      <Route path="/admin/discovery" element={<ProtectedRoute><DiscoveryDashboardPage /></ProtectedRoute>} />
       <Route path="*" element={<HomeRedirect />} />
     </Routes>
   )

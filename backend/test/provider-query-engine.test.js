@@ -343,7 +343,7 @@ test('provider budget exhaustion stops before any provider request', async () =>
   assert.equal(result.stopCode, 'TAVILY_LOCAL_CREDIT_BUDGET_EXHAUSTED');
 });
 
-test('retryable provider failures charge the conservative estimate and respect retry backoff', async () => {
+test('retryable provider failures charge the conservative estimate and keep failed query on backoff while exploration continues', async () => {
   const repository = fakeRepository();
   let now = new Date('2026-12-22T12:00:00Z');
   let calls = 0;
@@ -358,14 +358,18 @@ test('retryable provider failures charge the conservative estimate and respect r
   const engine = createProviderQueryEngine({ router, repository, settings: engineSettings(), now: () => now });
   const first = await engine.run({ provider: 'tavily', profiles: [profile()] });
   assert.equal(first.failures, 1);
+  assert.equal(first.queriesAttempted, 1);
+  assert.equal(first.creditsConsumed, 1);
+  const failedQueryHash = first.queryMetrics.find((metric) => metric.failedRequests > 0)?.queryHash;
+  assert.ok(failedQueryHash);
   assert.equal([...repository.history.values()][0].credits_consumed, 1);
   now = new Date('2026-12-22T12:00:30Z');
-  const backedOff = await engine.run({ provider: 'tavily', profiles: [profile()] });
-  assert.equal(backedOff.status, 'skipped');
-  assert.equal(calls, 1);
-  now = new Date('2026-12-22T12:02:00Z');
-  const retried = await engine.run({ provider: 'tavily', profiles: [profile()] });
-  assert.equal(retried.status, 'succeeded');
+  const nextRun = await engine.run({ provider: 'tavily', profiles: [profile()] });
+  assert.equal(nextRun.status, 'succeeded');
+  assert.equal(nextRun.queriesAttempted, 1);
+  assert.equal(nextRun.creditsConsumed, 1);
+  assert.equal(nextRun.queryMetrics.some((metric) => metric.queryHash === failedQueryHash), false);
+  assert.ok(new Date(repository.history.get(failedQueryHash).retry_after) > now);
   assert.equal(calls, 2);
 });
 

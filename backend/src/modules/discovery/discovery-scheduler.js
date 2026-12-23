@@ -59,7 +59,7 @@ function createDiscoveryScheduler({
         if (queryService.canRunTavilySearch() && now() >= nextTavilyRunAt) {
           nextTavilyRunAt = now() + schedulerSettings.providerSearchIntervalMs;
           try {
-            const result = await queryService.runProviderSearch({ provider: 'tavily' });
+            const result = await queryService.runProviderSearch({ provider: 'tavily', runType: 'scheduled' });
             logger.info('[discovery] Scheduled Tavily query engine completed:', result.status, result.queriesAttempted, result.resultsSaved);
           } catch (error) {
             const code = typeof error?.code === 'string' ? error.code : 'DISCOVERY_PROVIDER_SEARCH_FAILED';
@@ -70,7 +70,7 @@ function createDiscoveryScheduler({
         if (queryService.canRunTavilyExtract?.() && now() >= nextTavilyExtractRunAt) {
           nextTavilyExtractRunAt = now() + schedulerSettings.providerSearchIntervalMs;
           try {
-            const result = await queryService.runPendingTavilyIngestion();
+            const result = await queryService.runPendingTavilyIngestion({ runType: 'scheduled' });
             if (result.resultsProcessed) logger.info('[discovery] Scheduled Tavily ingestion completed:', result.resultsProcessed, result.jobsSaved);
           } catch (error) {
             const code = typeof error?.code === 'string' ? error.code : 'TAVILY_INGESTION_FAILED';

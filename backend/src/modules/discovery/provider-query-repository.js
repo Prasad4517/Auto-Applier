@@ -2,9 +2,17 @@
 
 const crypto = require('node:crypto');
 const { Op } = require('sequelize');
-const { sequelize, DiscoveryProviderUsage, DiscoverySearchQuery, DiscoverySearchResult } = require('../../models');
+const {
+  sequelize,
+  DiscoveryProviderUsage,
+  DiscoverySearchQuery,
+  DiscoverySearchResult,
+  DiscoverySearchResultQuery,
+  DiscoveryQueryMetric,
+} = require('../../models');
 const { classifySearchResult } = require('./provider-query-engine');
 const { isBlockedHost } = require('./content-extractor');
+const { DISCOVERY_QUERY_COHORT_NONE } = require('../../constants/discovery-constants');
 
 const USAGE_SNAPSHOT_TTL_MS = 10 * 60 * 1000;
 
@@ -53,6 +61,35 @@ function createProviderQueryRepository() {
       return DiscoverySearchQuery.findAll({
         where: { provider, query_hash: { [Op.in]: hashes } },
         attributes: ['query_hash', 'status', 'last_executed_at', 'retry_after'],
+      });
+    },
+
+    async getQueryPerformance(provider, queries, since) {
+      const pairs = [...new Map((Array.isArray(queries) ? queries : []).map((query) => {
+        const queryHash = query?.queryHash || query?.query_hash;
+        if (typeof queryHash !== 'string' || !/^[a-f\d]{64}$/i.test(queryHash)) return null;
+        const cohortHash = typeof query?.cohortHash === 'string' && /^[a-f\d]{64}$/i.test(query.cohortHash)
+          ? query.cohortHash.toLowerCase()
+          : DISCOVERY_QUERY_COHORT_NONE;
+        return [`${queryHash.toLowerCase()}:${cohortHash}`, { query_hash: queryHash.toLowerCase(), cohort_hash: cohortHash }];
+      }).filter(Boolean)).values()];
+      if (pairs.length === 0) return [];
+      return DiscoveryQueryMetric.findAll({
+        where: {
+          provider,
+          created_at: { [Op.gte]: since },
+          [Op.or]: pairs,
+        },
+        attributes: [
+          'query_hash', 'cohort_hash',
+          [sequelize.fn('SUM', sequelize.col('queries_attempted')), 'query_runs'],
+          [sequelize.fn('SUM', sequelize.col('results_returned')), 'results_returned'],
+          [sequelize.fn('SUM', sequelize.col('evaluated_matches')), 'evaluated_matches'],
+          [sequelize.fn('SUM', sequelize.col('relevant_matches')), 'relevant_matches'],
+          [sequelize.fn('SUM', sequelize.col('verified_jobs')), 'verified_jobs'],
+        ],
+        group: ['query_hash', 'cohort_hash'],
+        raw: true,
       });
     },
 
@@ -227,7 +264,7 @@ function createProviderQueryRepository() {
       return stale.length;
     },
 
-    async saveTavilyResult({ result, queryHash, queryKind, at }) {
+    async saveTavilyResult({ result, queryHash, cohortHash, queryKind, at }) {
       const resultUrl = result?.url;
       const title = typeof result?.title === 'string' ? result.title.trim().slice(0, 500) : '';
       if (!resultUrl || resultUrl.length > 2048 || !title) return false;
@@ -262,6 +299,30 @@ function createProviderQueryRepository() {
         defaults: { ...values, first_seen_at: at },
       });
       if (!created) await row.update(values);
+      const normalizedCohortHash = typeof cohortHash === 'string' && /^[a-f\d]{64}$/i.test(cohortHash)
+        ? cohortHash.toLowerCase()
+        : DISCOVERY_QUERY_COHORT_NONE;
+      const [association] = await DiscoverySearchResultQuery.findOrCreate({
+        where: {
+          search_result_id: row.id,
+          provider: 'tavily',
+          query_hash: queryHash,
+          cohort_hash: normalizedCohortHash,
+          query_kind: queryKind,
+        },
+        defaults: {
+          search_result_id: row.id,
+          provider: 'tavily',
+          query_hash: queryHash,
+          cohort_hash: normalizedCohortHash,
+          query_kind: queryKind,
+          first_seen_at: at,
+          last_seen_at: at,
+        },
+      });
+      if (!association.last_seen_at || new Date(association.last_seen_at).getTime() < at.getTime()) {
+        await association.update({ last_seen_at: at });
+      }
       return created;
     },
 

@@ -1,7 +1,11 @@
 'use strict';
 
 const { buildSearchQueries } = require('./search-query-generator');
-const { queryHash, rankQueries } = require('./query-priority-engine');
+const { queryHash, rankQueries, selectFairQueries } = require('./query-priority-engine');
+const {
+  DISCOVERY_QUERY_CANDIDATE_POOL_MAX,
+  DISCOVERY_QUERY_CANDIDATE_POOL_MULTIPLIER,
+} = require('../../constants/discovery-constants');
 
 function classifySearchResult(result, queryKind) {
   let url;
@@ -51,9 +55,13 @@ function createProviderQueryEngine({ router, repository, settings, now = () => n
       throw new TypeError('Transient previews are reserved for Brave results.');
     }
 
+    const generationLimit = Math.min(
+      DISCOVERY_QUERY_CANDIDATE_POOL_MAX,
+      Math.max(settings.maxProviderQueriesPerRun, settings.maxProviderQueriesPerRun * DISCOVERY_QUERY_CANDIDATE_POOL_MULTIPLIER),
+    );
     const generated = buildSearchQueries(
       profiles,
-      settings.maxProviderQueriesPerRun,
+      generationLimit,
       await repository.getRunRotation(providerName),
       companySources,
     );
@@ -63,11 +71,19 @@ function createProviderQueryEngine({ router, repository, settings, now = () => n
     }
     const hashes = generated.map((item) => queryHash(item.query));
     const history = await repository.findQueries(providerName, hashes);
+    const performance = typeof repository.getQueryPerformance === 'function'
+      ? await repository.getQueryPerformance(providerName, generated.map((item) => ({
+        queryHash: queryHash(item.query),
+        cohortHash: item.cohortHash,
+      })), new Date(now().getTime() - 30 * 24 * 60 * 60 * 1000))
+      : [];
     const due = rankQueries(generated, history, {
       now: now(),
       repeatAfterHours: settings.queryRepeatAfterHours,
-    }).slice(0, settings.maxProviderQueriesPerRun);
-    if (due.length === 0) {
+      performance,
+    });
+    const selected = selectFairQueries(due, settings.maxProviderQueriesPerRun);
+    if (selected.length === 0) {
       console.info('[discovery][provider] Search skipped because every query is still on cooldown.', { provider: providerName, queriesGenerated: generated.length });
       return { status: 'skipped', code: 'NO_DUE_QUERIES', queriesAttempted: 0, resultsSeen: 0 };
     }
@@ -80,19 +96,40 @@ function createProviderQueryEngine({ router, repository, settings, now = () => n
     let resultsSeen = 0;
     let resultsSaved = 0;
     let failures = 0;
+    let creditsConsumed = 0;
     let stopCode = null;
     const transient = [];
+    const queryMetrics = [];
     const startedAt = Date.now();
     console.info('[discovery][provider] Search started.', {
       provider: providerName,
       queriesGenerated: generated.length,
-      queriesDue: due.length,
+      queriesDue: selected.length,
       transientResults,
     });
 
-    for (let queryIndex = 0; queryIndex < due.length; queryIndex += 1) {
-      const query = due[queryIndex];
-      console.info('[discovery][provider] Query started.', { provider: providerName, queryNumber: queryIndex + 1, queryTotal: due.length, queryKind: query.kind });
+    for (let queryIndex = 0; queryIndex < selected.length; queryIndex += 1) {
+      const query = selected[queryIndex];
+      const queryMetric = {
+        queryHash: query.queryHash,
+        cohortHash: query.cohortHash,
+        queryKind: query.kind,
+        priorityScore: query.priorityScore,
+        priorityAdjustment: query.priorityAdjustment,
+        priorityReason: query.priorityReason,
+        resultsReturned: 0,
+        failedRequests: 0,
+        creditsConsumed: 0,
+      };
+      queryMetrics.push(queryMetric);
+      console.info('[discovery][provider] Query started.', {
+        provider: providerName,
+        queryNumber: queryIndex + 1,
+        queryTotal: selected.length,
+        queryKind: query.kind,
+        priorityAdjustment: query.priorityAdjustment,
+        priorityReason: query.priorityReason,
+      });
       const estimate = estimatedCredits(providerName, { searchDepth: settings.tavilySearchDepth });
       const reservation = await repository.beginQuery({
         provider: providerName,
@@ -117,10 +154,11 @@ function createProviderQueryEngine({ router, repository, settings, now = () => n
 
       let response;
       try {
+        queriesAttempted += 1;
         console.info('[discovery][provider] Provider request started.', {
           provider: providerName,
           queryNumber: queryIndex + 1,
-          queryTotal: due.length,
+          queryTotal: selected.length,
         });
         response = await router.search(providerName, query.query, {
           searchDepth: settings.tavilySearchDepth,
@@ -130,8 +168,13 @@ function createProviderQueryEngine({ router, repository, settings, now = () => n
         });
       } catch (error) {
         failures += 1;
+        queryMetric.failedRequests += 1;
         const ambiguous = error?.retryable === true;
-        if (providerName === 'tavily' && ambiguous) applyProviderUsageCharge(providerUsage, estimate);
+        if (providerName === 'tavily' && ambiguous) {
+          creditsConsumed += estimate;
+          queryMetric.creditsConsumed += estimate;
+          applyProviderUsageCharge(providerUsage, estimate);
+        }
         await repository.failQuery({
           provider: providerName,
           query,
@@ -153,10 +196,14 @@ function createProviderQueryEngine({ router, repository, settings, now = () => n
         continue;
       }
 
-      queriesAttempted += 1;
       resultsSeen += response.results.length;
+      queryMetric.resultsReturned = response.results.length;
       const responseCredits = response.usage?.credits;
       const chargedCredits = Number.isSafeInteger(responseCredits) && responseCredits >= 0 ? responseCredits : estimate;
+      if (providerName === 'tavily') {
+        creditsConsumed += chargedCredits;
+        queryMetric.creditsConsumed += chargedCredits;
+      }
       if (providerName === 'tavily') applyProviderUsageCharge(providerUsage, chargedCredits);
       if (chargedCredits > estimate && providerName === 'tavily') {
         console.warn('[discovery] Tavily reported more credits than the preflight estimate; actual credits were recorded for remaining budget checks.');
@@ -191,6 +238,7 @@ function createProviderQueryEngine({ router, repository, settings, now = () => n
             const saved = await repository.saveTavilyResult({
               result,
               queryHash: query.queryHash,
+              cohortHash: query.cohortHash,
               queryKind: query.kind,
               at: now(),
             });
@@ -232,11 +280,13 @@ function createProviderQueryEngine({ router, repository, settings, now = () => n
       status,
       provider: providerName,
       queriesPlanned: generated.length,
-      queriesSelected: due.length,
+      queriesSelected: selected.length,
       queriesAttempted,
       resultsSeen,
       resultsSaved,
       failures,
+      creditsConsumed,
+      queryMetrics,
       stopCode,
       transientResults: transientResults ? transient : undefined,
     };
@@ -247,6 +297,7 @@ function createProviderQueryEngine({ router, repository, settings, now = () => n
       resultsSeen,
       resultsSaved,
       failures,
+      creditsConsumed,
       stopCode,
       durationMs: Date.now() - startedAt,
     });

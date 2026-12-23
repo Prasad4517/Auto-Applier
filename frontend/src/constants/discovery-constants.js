@@ -11,7 +11,32 @@ export const DISCOVERY_INGESTION_STATUSES = Object.freeze(Object.keys(DISCOVERY_
 export const DISCOVERY_PROVIDER_LABELS = Object.freeze({
   tavily: 'Tavily',
   brave: 'Brave',
+  greenhouse: 'Greenhouse',
+  lever: 'Lever',
+  ashby: 'Ashby',
+  rss: 'RSS feed',
   jooble: 'Jooble',
+  hacker_news: 'Hacker News',
+})
+
+export const DISCOVERY_DASHBOARD_PERIODS = Object.freeze([
+  { value: 'today', label: 'Today (UTC)' },
+  { value: '24h', label: 'Last 24 hours' },
+  { value: '7d', label: 'Last 7 days' },
+  { value: '30d', label: 'Last 30 days' },
+  { value: 'custom', label: 'Custom range' },
+])
+
+export const DISCOVERY_HEALTH_LABELS = Object.freeze({
+  healthy: 'Healthy',
+  degraded: 'Degraded',
+  failed: 'Failed',
+  backoff: 'Backoff',
+  disabled: 'Disabled',
+  pending_review: 'Pending review',
+  blocked: 'Blocked',
+  not_configured: 'Not configured',
+  never_scanned: 'Never scanned',
 })
 
 export const OPPORTUNITY_SUMMARY_CARDS = Object.freeze([

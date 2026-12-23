@@ -67,6 +67,13 @@ async function verifyDiscoverySchema() {
   const checkpointColumns = await queryInterface.describeTable('discovery_source_checkpoints');
   const observationColumns = await queryInterface.describeTable('job_observations');
   const duplicateColumns = await queryInterface.describeTable('job_duplicate_candidates');
+  const tableNames = (await queryInterface.showAllTables()).map((entry) => String(typeof entry === 'string' ? entry : entry?.tableName).toLowerCase());
+  const hasQueryMetrics = tableNames.includes('discovery_query_metrics');
+  const hasSearchResultQueries = tableNames.includes('discovery_search_result_queries');
+  const queryMetricColumns = hasQueryMetrics ? await queryInterface.describeTable('discovery_query_metrics') : {};
+  const resultQueryColumns = hasSearchResultQueries ? await queryInterface.describeTable('discovery_search_result_queries') : {};
+  const queryMetricIndexes = hasQueryMetrics ? await queryInterface.showIndex('discovery_query_metrics') : [];
+  const resultQueryIndexes = hasSearchResultQueries ? await queryInterface.showIndex('discovery_search_result_queries') : [];
   const requiredJobColumns = [
     'required_skills', 'preferred_skills', 'hr_email', 'email_application_evidence', 'application_method',
     'application_url', 'verification_status', 'field_evidence', 'source_urls', 'fingerprint',
@@ -85,7 +92,12 @@ async function verifyDiscoverySchema() {
     ...['dedupe_key', 'email_status', 'email_error_code', 'email_sent_at'].filter((column) => !notificationColumns[column]).map((column) => `notifications.${column}`),
     ...['draft_subject', 'draft_body', 'drafted_at', 'user_approved_at'].filter((column) => !applicationColumns[column]).map((column) => `applications.${column}`),
     ...['usage_date', 'requests_used'].filter((column) => !dailyUsageColumns[column]).map((column) => `discovery_daily_usage.${column}`),
-    ...['status', 'api_requests', 'started_at', 'finished_at'].filter((column) => !runColumns[column]).map((column) => `discovery_runs.${column}`),
+    ...[
+      'status', 'provider', 'source_id', 'api_requests', 'started_at', 'finished_at', 'queries_executed', 'results_returned',
+      'unique_jobs_discovered', 'verified_jobs', 'fresh_jobs', 'email_application_jobs', 'portal_application_jobs',
+      'walkin_drives', 'duplicate_candidates', 'rejected_results', 'provider_failures', 'failed_requests', 'credits_consumed',
+      'extraction_attempts', 'extraction_successes', 'jobs_with_duplicate_candidate', 'evaluated_matches', 'relevant_matches', 'duration_ms',
+    ].filter((column) => !runColumns[column]).map((column) => `discovery_runs.${column}`),
     ...['source_type', 'source_key', 'company_name', 'board_identifier', 'source_config', 'permission_status', 'permission_reference', 'discovery_origin', 'discovered_from_search_result_id', 'board_validation_status', 'board_validated_at', 'board_validation_code', 'enabled', 'scan_interval_minutes', 'request_limit_per_run', 'result_limit_per_run', 'retention_days', 'last_scanned_at', 'last_error_code']
       .filter((column) => !sourceColumns[column]).map((column) => `discovery_sources.${column}`),
     ...['provider', 'result_url', 'result_type', 'board_candidate_processed_at', 'ingestion_status', 'ingestion_attempts', 'last_ingestion_error_code', 'last_ingestion_attempt_at', 'next_ingestion_at', 'ingested_at', 'canonical_job_id']
@@ -99,6 +111,24 @@ async function verifyDiscoverySchema() {
     ...['job_a_id', 'job_b_id', 'similarity_score', 'reason', 'status', 'reviewed_by', 'reviewed_at']
       .filter((column) => !duplicateColumns[column]).map((column) => `job_duplicate_candidates.${column}`),
   ];
+  if (!hasQueryMetrics) missing.push('discovery_query_metrics table (apply the 6F quality-metrics migration)');
+  if (!hasSearchResultQueries) missing.push('discovery_search_result_queries table (apply the 6F quality-metrics migration)');
+  if (hasQueryMetrics) {
+    for (const column of ['run_id', 'provider', 'query_hash', 'cohort_hash', 'query_kind', 'queries_attempted', 'results_returned', 'extraction_attempts', 'extraction_successes', 'verified_jobs', 'evaluated_matches', 'relevant_matches', 'priority_adjustment', 'priority_reason']) {
+      if (!queryMetricColumns[column]) missing.push(`discovery_query_metrics.${column}`);
+    }
+    for (const name of ['discovery_query_metrics_run_group_uq', 'discovery_query_metrics_provider_kind_created_idx', 'discovery_query_metrics_group_created_idx']) {
+      if (!queryMetricIndexes.some((index) => index.name === name)) missing.push(`discovery_query_metrics index ${name}`);
+    }
+  }
+  if (hasSearchResultQueries) {
+    for (const column of ['search_result_id', 'provider', 'query_hash', 'cohort_hash', 'query_kind', 'first_seen_at', 'last_seen_at']) {
+      if (!resultQueryColumns[column]) missing.push(`discovery_search_result_queries.${column}`);
+    }
+    for (const name of ['discovery_search_result_query_group_uq', 'discovery_search_result_query_group_idx']) {
+      if (!resultQueryIndexes.some((index) => index.name === name)) missing.push(`discovery_search_result_queries index ${name}`);
+    }
+  }
   if (observationColumns.source_id && observationColumns.source_id.allowNull !== true) missing.push('job_observations.source_id must allow NULL for Tavily and user observations');
   if (observationColumns.source_url && observationColumns.source_url.allowNull !== true) missing.push('job_observations.source_url must allow NULL for pasted user submissions');
   return missing;

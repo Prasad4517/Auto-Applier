@@ -1,4 +1,4 @@
-import { Bell, BriefcaseBusiness, FileText, LayoutDashboard, LogOut, Search, Settings, UserRound, X } from 'lucide-react'
+import { Bell, BriefcaseBusiness, FileText, LayoutDashboard, LogOut, Search, Settings, ShieldCheck, UserRound, X } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { discoveryApi } from '../api/discovery-api'
@@ -21,6 +21,13 @@ const NAVIGATION_GROUPS = [
       { to: '/settings', label: 'Settings', icon: Settings },
     ],
   },
+  {
+    label: 'Administration',
+    adminOnly: true,
+    links: [
+      { to: '/admin/discovery', label: 'Discovery health', icon: ShieldCheck },
+    ],
+  },
 ]
 
 function isActiveLink(link, active) {
@@ -33,6 +40,7 @@ function initials(name) {
 
 export default function WorkspaceHeader({ active, user, signOut, signOutError = '', signingOut = false }) {
   const [unreadCount, setUnreadCount] = useState(0)
+  const [isAdmin, setIsAdmin] = useState(false)
   const [mobileOpen, setMobileOpen] = useState(false)
 
   useEffect(() => {
@@ -57,6 +65,16 @@ export default function WorkspaceHeader({ active, user, signOut, signOutError = 
       window.removeEventListener('focus', refreshUnreadCount)
       window.removeEventListener('auto-applier:notifications-changed', refreshUnreadCount)
     }
+  }, [])
+
+  useEffect(() => {
+    let mounted = true
+    discoveryApi.discoveryStatus().then((status) => {
+      if (mounted) setIsAdmin(status?.isAdmin === true)
+    }).catch(() => {
+      if (mounted) setIsAdmin(false)
+    })
+    return () => { mounted = false }
   }, [])
 
   useEffect(() => {
@@ -95,7 +113,7 @@ export default function WorkspaceHeader({ active, user, signOut, signOutError = 
           <span>auto<span className="brand-accent">applier</span></span>
         </Link>
         <nav className="workspace-side-nav" aria-label="Primary navigation">
-          {NAVIGATION_GROUPS.map((group) => (
+          {NAVIGATION_GROUPS.filter((group) => !group.adminOnly || isAdmin).map((group) => (
             <div className="workspace-side-nav-group" key={group.label}>
               <span className="workspace-side-nav-label">{group.label}</span>
               {group.links.map((link) => {

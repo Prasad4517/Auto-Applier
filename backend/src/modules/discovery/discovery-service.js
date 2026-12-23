@@ -14,8 +14,10 @@ const { extractOpportunity, OpportunityExtractionError } = require('./opportunit
 const { validateExtraction, indiaToday } = require('./opportunity-validator');
 const { calculateMatch } = require('./matching-service');
 const { buildSearchQueries } = require('./search-query-generator');
+const { queryHash } = require('./query-priority-engine');
 const { recordPossibleDuplicates } = require('./duplicate-review-service');
-const { DISCOVERY_TARGET_PROFILE_EMAIL } = require('../../constants/discovery-constants');
+const { createDiscoveryRunMetrics } = require('./discovery-run-metrics');
+const { DISCOVERY_RETRYABLE_SOURCE_ERROR_CODES, DISCOVERY_TARGET_PROFILE_EMAIL } = require('../../constants/discovery-constants');
 
 const LOCK_NAME = 'auto_applier_discovery_v1';
 
@@ -72,15 +74,16 @@ async function withDiscoveryLock(task) {
   }
 }
 
-async function createRun(runType) {
+async function createRun(runType, provider = 'brave') {
   return DiscoveryRun.create({
+    provider,
     run_type: runType,
     status: 'running',
     started_at: new Date(),
   });
 }
 
-async function reserveApiRequest(run) {
+async function reserveApiRequest(run, runMetrics, startsQuery) {
   if (run.api_requests >= settings.maxRequestsPerRun) {
     throw new AppError(429, 'DISCOVERY_RUN_LIMIT_REACHED', 'This discovery run reached its configured request limit.');
   }
@@ -94,6 +97,8 @@ async function reserveApiRequest(run) {
   }
   await usage.update({ requests_used: usage.requests_used + 1, updated_at: new Date() });
   await run.update({ api_requests: run.api_requests + 1 });
+  runMetrics.recordApiRequests();
+  if (startsQuery) runMetrics.recordQueryExecuted();
 }
 
 function assertDiscoveryConfigured() {
@@ -230,12 +235,12 @@ async function saveJob(opportunity) {
       posted_at_precision: job.posted_at_precision && job.posted_at_precision !== 'unknown' ? job.posted_at_precision : values.posted_at_precision,
       first_seen_at: job.first_seen_at || values.first_seen_at,
     });
-    await recordPossibleDuplicates(job);
-    return { job, created: false };
+    const duplicateCandidates = await recordPossibleDuplicates(job);
+    return { job, created: false, duplicateCandidates };
   }
   const createdJob = await Job.create(values);
-  await recordPossibleDuplicates(createdJob);
-  return { job: createdJob, created: true };
+  const duplicateCandidates = await recordPossibleDuplicates(createdJob);
+  return { job: createdJob, created: true, duplicateCandidates };
 }
 
 function toWalkinRecord(opportunity, now) {
@@ -344,9 +349,16 @@ async function createMatchNotification(user, opportunityType, opportunity, match
 }
 
 async function persistMatches(profiles, opportunity, opportunityType) {
+  const evaluations = [];
   for (const profile of profiles) {
     const user = profile.user;
     const match = calculateMatch(profile, opportunity, opportunityType);
+    if (match.match_score !== null && user?.id) {
+      evaluations.push({
+        profileKey: user.id,
+        relevant: match.eligibility_status !== 'ineligible' && match.match_score >= 35,
+      });
+    }
     if (opportunityType === 'job') {
       const resume = await Resume.findOne({ where: { user_id: user.id, is_primary: true }, attributes: ['id'] });
       if (resume) {
@@ -375,29 +387,98 @@ async function persistMatches(profiles, opportunity, opportunityType) {
     if (match.eligibility_status === 'ineligible' || match.match_score === null || match.match_score < 35) continue;
     await createMatchNotification(user, opportunityType, opportunity, match);
   }
+  return {
+    evaluatedMatches: evaluations.length,
+    relevantMatches: evaluations.filter((item) => item.relevant).length,
+    evaluations,
+  };
 }
 
-async function processOpportunity(result, profiles, run) {
+async function processOpportunity(result, profiles, run, runMetrics) {
   let page;
+  runMetrics.recordApiRequests();
+  runMetrics.recordExtractionAttempt(result.queryMetadata);
   try {
     page = await extractPageContent(result.url);
   } catch (error) {
-    if (error instanceof ContentExtractionError) return null;
+    if (error instanceof ContentExtractionError) {
+      if (DISCOVERY_RETRYABLE_SOURCE_ERROR_CODES.includes(error.code)) {
+        runMetrics.recordProviderFailure();
+        runMetrics.recordFailedRequest();
+        runMetrics.recordQueryProviderFailure(result.queryMetadata);
+      } else runMetrics.recordRejectedResult(1, result.queryMetadata);
+      console.warn('[discovery][brave] Source page rejected.', {
+        runId: run.id,
+        sourceHost: sourceHost(result.url),
+        code: error.code,
+      });
+      return null;
+    }
+    runMetrics.recordRejectedResult(1, result.queryMetadata);
+    console.warn('[discovery][brave] Source page could not be processed.', {
+      runId: run.id,
+      sourceHost: sourceHost(result.url),
+      code: typeof error?.code === 'string' ? error.code : 'SOURCE_FETCH_FAILED',
+    });
     return null;
   }
   const extracted = await extractOpportunity(page);
   const opportunity = validateExtraction(extracted, page.text, page.canonicalUrl, sourceHost(page.canonicalUrl));
-  if (!opportunity) return null;
+  if (!opportunity) {
+    runMetrics.recordRejectedResult(1, result.queryMetadata);
+    return null;
+  }
 
   if (opportunity.type === 'email_job' || opportunity.type === 'job_posting') {
-    const { job, created } = await saveJob(opportunity);
-    await persistMatches(profiles, job, 'job');
+    const { job, created, duplicateCandidates } = await saveJob(opportunity);
+    const matchSummary = await persistMatches(profiles, job, 'job');
     if (created) await run.increment('jobs_saved', { by: 1 });
+    runMetrics.recordExtractionSuccess(result.queryMetadata);
+    runMetrics.recordOpportunity({
+      id: job.id,
+      created,
+      verificationStatus: job.verification_status,
+      postedAt: job.posted_at,
+      postedAtPrecision: job.posted_at_precision,
+      applicationMethod: job.application_method,
+      hrEmail: job.hr_email,
+      applicationUrl: job.application_url,
+      duplicateCandidates,
+      evaluatedMatches: matchSummary.evaluations,
+    });
+    runMetrics.recordQueryOpportunity(result.queryMetadata, {
+      id: job.id,
+      verificationStatus: job.verification_status,
+      postedAt: job.posted_at,
+      postedAtPrecision: job.posted_at_precision,
+      applicationMethod: job.application_method,
+      hrEmail: job.hr_email,
+      duplicateCandidates,
+      evaluatedMatches: matchSummary.evaluations,
+    });
     return 'job';
   }
   const { drive, created } = await saveWalkin(opportunity);
-  await persistMatches(profiles, drive, 'walkin');
+  const matchSummary = await persistMatches(profiles, drive, 'walkin');
   if (created) await run.increment('drives_saved', { by: 1 });
+  runMetrics.recordExtractionSuccess(result.queryMetadata);
+  runMetrics.recordOpportunity({
+    id: drive.id,
+    kind: 'walkin',
+    created,
+    verificationStatus: drive.verification_status,
+    postedAt: drive.posted_at,
+    postedAtPrecision: drive.posted_at_precision,
+    evaluatedMatches: matchSummary.evaluations,
+  });
+  runMetrics.recordQueryOpportunity(result.queryMetadata, {
+    id: drive.id,
+    kind: 'walkin',
+    verificationStatus: drive.verification_status,
+    postedAt: drive.posted_at,
+    postedAtPrecision: drive.posted_at_precision,
+    evaluatedMatches: matchSummary.evaluations,
+  });
   return 'walkin';
 }
 
@@ -408,12 +489,17 @@ async function runDiscovery(runType = 'manual') {
   }
 
   return withDiscoveryLock(async () => {
-    const run = await createRun(runType);
     const startedAt = Date.now();
+    const run = await createRun(runType, 'brave');
+    const runMetrics = createDiscoveryRunMetrics({
+      provider: 'brave',
+      startedAt: new Date(startedAt),
+      freshHours: settings.freshHours,
+      recentDays: settings.recentDays,
+    });
     const seenUrls = new Set();
     let pagesProcessed = 0;
     let pagesFetched = 0;
-    let queriesAttempted = 0;
     let stopReason = null;
     try {
       const profiles = await loadDiscoveryProfiles();
@@ -431,6 +517,7 @@ async function runDiscovery(runType = 'manual') {
         maxPagesToExtract: settings.maxPagesToExtractPerRun,
       });
       for (const [queryIndex, item] of queries.entries()) {
+        const metadata = { queryHash: queryHash(item.query), cohortHash: item.cohortHash, queryKind: item.kind };
         console.info('[discovery][brave] Search query started.', {
           runId: run.id,
           queryIndex: queryIndex + 1,
@@ -447,9 +534,8 @@ async function runDiscovery(runType = 'manual') {
             resultPage = await searchWeb(item.query, {
               offset,
               freshness: 'pw',
-              reserveRequest: () => reserveApiRequest(run),
+              reserveRequest: () => reserveApiRequest(run, runMetrics, offset === 0),
             });
-            queriesAttempted += offset === 0 ? 1 : 0;
             pagesFetched += 1;
             console.info('[discovery][brave] Search page received.', {
               runId: run.id,
@@ -465,6 +551,9 @@ async function runDiscovery(runType = 'manual') {
               break;
             }
             if (error instanceof DiscoveryProviderError) {
+              runMetrics.recordProviderFailure();
+              runMetrics.recordFailedRequest();
+              runMetrics.recordQueryExecution(metadata, { failures: 1, attempted: offset === 0 });
               await run.update({ error_code: error.code });
               console.warn('[discovery][brave] Search page failed.', {
                 runId: run.id,
@@ -483,21 +572,31 @@ async function runDiscovery(runType = 'manual') {
           }
 
           await run.increment('results_seen', { by: resultPage.results.length });
+          runMetrics.recordResultsReturned(resultPage.results.length);
+          runMetrics.recordQueryExecution(metadata, { results: resultPage.results.length, attempted: offset === 0 });
           for (const result of resultPage.results) {
             if (pagesProcessed >= settings.maxPagesToExtractPerRun) break;
             let url;
             try {
               url = new URL(result.url);
             } catch {
+              runMetrics.recordRejectedResult(1, metadata);
               continue;
             }
-            if (url.protocol !== 'https:' || isBlockedHost(url.hostname)) continue;
+            if (url.protocol !== 'https:' || isBlockedHost(url.hostname)) {
+              runMetrics.recordRejectedResult(1, metadata);
+              continue;
+            }
             const sourceHostName = url.hostname.toLowerCase().replace(/\.$/, '').replace(/^www\./, '');
-            if (!settings.allowedSourceHosts.some((host) => sourceHostName === host || sourceHostName.endsWith(`.${host}`))) continue;
+            if (!settings.allowedSourceHosts.some((host) => sourceHostName === host || sourceHostName.endsWith(`.${host}`))) {
+              runMetrics.recordRejectedResult(1, metadata);
+              continue;
+            }
             const normalizedUrl = normalizeSourceUrl(url.toString());
             if (seenUrls.has(normalizedUrl)) continue;
             seenUrls.add(normalizedUrl);
             pagesProcessed += 1;
+            runMetrics.recordPageProcessed();
             await run.update({ pages_processed: pagesProcessed });
             console.info('[discovery][brave] Approved page extraction started.', {
               runId: run.id,
@@ -506,7 +605,7 @@ async function runDiscovery(runType = 'manual') {
               sourceHost: sourceHostName,
             });
             try {
-              const opportunityType = await processOpportunity({ ...result, url: normalizedUrl }, profiles, run);
+              const opportunityType = await processOpportunity({ ...result, url: normalizedUrl, queryMetadata: metadata }, profiles, run, runMetrics);
               console.info('[discovery][brave] Approved page extraction completed.', {
                 runId: run.id,
                 pageIndex: pagesProcessed,
@@ -515,6 +614,10 @@ async function runDiscovery(runType = 'manual') {
               });
             } catch (error) {
               if (error instanceof OpportunityExtractionError) {
+                if (error.retryable || ['OPENAI_AUTH_FAILED', 'OPENAI_NOT_CONFIGURED'].includes(error.code)) {
+                  runMetrics.recordProviderFailure();
+                  runMetrics.recordQueryProviderFailure(metadata);
+                } else runMetrics.recordRejectedResult(1, metadata);
                 await run.update({ error_code: error.code });
                 console.warn('[discovery][brave] Approved page extraction failed.', {
                   runId: run.id,
@@ -536,10 +639,11 @@ async function runDiscovery(runType = 'manual') {
         }
         if (pagesProcessed >= settings.maxPagesToExtractPerRun || stopReason) break;
       }
+      const metricValues = runMetrics.snapshot(new Date());
       await run.update({
         status: stopReason ? 'partial' : 'succeeded',
         error_code: stopReason,
-        pages_processed: pagesProcessed,
+        ...metricValues,
         finished_at: new Date(),
       });
       console.info('[discovery][brave] Run completed.', {
@@ -547,19 +651,28 @@ async function runDiscovery(runType = 'manual') {
         status: stopReason ? 'partial' : 'succeeded',
         stopReason,
         queriesPlanned: queries.length,
-        queriesAttempted,
+        queriesAttempted: metricValues.queries_executed,
         pagesFetched,
         pagesProcessed,
-        durationMs: Date.now() - startedAt,
+        ...Object.fromEntries(Object.entries(metricValues).filter(([name]) => [
+          'results_returned', 'unique_jobs_discovered', 'jobs_saved', 'verified_jobs', 'fresh_jobs',
+          'email_application_jobs', 'portal_application_jobs', 'walkin_drives', 'duplicate_candidates',
+          'rejected_results', 'provider_failures', 'credits_consumed', 'duration_ms',
+        ].includes(name))),
       });
       return run.reload();
     } catch (error) {
       const code = typeof error?.code === 'string' && /^[A-Z0-9_]{2,64}$/.test(error.code) ? error.code : 'DISCOVERY_RUN_FAILED';
-      await run.update({ status: 'failed', error_code: code, pages_processed: pagesProcessed, finished_at: new Date() }).catch(() => {});
+      await run.update({
+        status: 'failed',
+        error_code: code,
+        ...runMetrics.snapshot(new Date()),
+        finished_at: new Date(),
+      }).catch(() => {});
       console.error('[discovery][brave] Run failed.', {
         runId: run.id,
         code,
-        queriesAttempted,
+        queriesAttempted: runMetrics.snapshot(new Date()).queries_executed,
         pagesFetched,
         pagesProcessed,
         durationMs: Date.now() - startedAt,
@@ -573,7 +686,13 @@ async function getDiscoveryStatus() {
   const [latestRun, usage, targetProfileCount] = await Promise.all([
     DiscoveryRun.findOne({
       order: [['created_at', 'DESC']],
-      attributes: ['id', 'run_type', 'status', 'api_requests', 'results_seen', 'pages_processed', 'jobs_saved', 'drives_saved', 'error_code', 'started_at', 'finished_at'],
+      attributes: [
+        'id', 'provider', 'source_id', 'run_type', 'status', 'api_requests', 'results_seen', 'pages_processed',
+        'jobs_saved', 'drives_saved', 'queries_executed', 'results_returned', 'unique_jobs_discovered',
+        'verified_jobs', 'fresh_jobs', 'email_application_jobs', 'portal_application_jobs', 'walkin_drives',
+        'duplicate_candidates', 'rejected_results', 'provider_failures', 'credits_consumed', 'duration_ms',
+        'error_code', 'started_at', 'finished_at',
+      ],
     }),
     DiscoveryDailyUsage.findByPk(indiaToday(), { attributes: ['requests_used'] }),
     UserProfile.count({

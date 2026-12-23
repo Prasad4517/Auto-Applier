@@ -121,7 +121,7 @@ async function run(request, response, next) {
       if (canRunTavily) {
         console.info('[discovery][manual] Tavily search stage started.', { runId });
         try {
-          const result = await providerQueryService.runProviderSearch({ provider: 'tavily' });
+          const result = await providerQueryService.runProviderSearch({ provider: 'tavily', runType: 'manual' });
           stageResults.tavilySearch = result.status || 'unknown';
           console.info('[discovery][manual] Tavily search stage completed.', {
             runId,
@@ -145,7 +145,7 @@ async function run(request, response, next) {
       if (canRunTavilyExtract) {
         console.info('[discovery][manual] Tavily ingestion stage started.', { runId });
         try {
-          const result = await providerQueryService.runPendingTavilyIngestion();
+          const result = await providerQueryService.runPendingTavilyIngestion({ runType: 'manual' });
           stageResults.tavilyIngestion = result.status || 'unknown';
           console.info('[discovery][manual] Tavily ingestion stage completed.', {
             runId,

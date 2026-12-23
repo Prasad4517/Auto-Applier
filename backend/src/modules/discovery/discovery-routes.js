@@ -5,6 +5,7 @@ const { rateLimit } = require('express-rate-limit');
 const requireAuth = require('../../middlewares/require-auth');
 const controller = require('./discovery-controller');
 const sourceController = require('./discovery-source-controller');
+const dashboardController = require('./discovery-dashboard-controller');
 const {
   DISCOVERY_MANUAL_RUN_COOLDOWN_MS,
   DISCOVERY_MANUAL_RUN_RATE_LIMIT,
@@ -43,6 +44,13 @@ const previewLimiter = rateLimit({
 
 router.use(requireAuth);
 router.get('/status', controller.status);
+router.get('/dashboard', dashboardController.dashboard);
+router.get('/runs', dashboardController.runs);
+router.get('/runs/:runId', dashboardController.runDetail);
+router.get('/metrics/providers', dashboardController.providers);
+router.get('/metrics/queries', dashboardController.queries);
+router.get('/metrics/coverage', dashboardController.coverage);
+router.get('/metrics/health', dashboardController.health);
 router.post('/run', manualRunLimiter, controller.run);
 router.post('/provider-search/brave-preview', previewLimiter, controller.previewBrave);
 router.get('/sources', sourceController.list);

@@ -58,10 +58,11 @@ module.exports = (sequelize, DataTypes) => {
     ],
   });
 
-  DiscoverySource.associate = ({ DiscoverySourceCheckpoint, JobObservation, DiscoverySearchResult }) => {
+  DiscoverySource.associate = ({ DiscoverySourceCheckpoint, JobObservation, DiscoverySearchResult, DiscoveryRun }) => {
     DiscoverySource.hasOne(DiscoverySourceCheckpoint, { as: 'checkpoint', foreignKey: 'source_id', onDelete: 'CASCADE', onUpdate: 'CASCADE' });
     DiscoverySource.hasMany(JobObservation, { as: 'observations', foreignKey: 'source_id', onDelete: 'RESTRICT', onUpdate: 'CASCADE' });
     DiscoverySource.belongsTo(DiscoverySearchResult, { as: 'discoveryResult', foreignKey: 'discovered_from_search_result_id', onDelete: 'SET NULL', onUpdate: 'CASCADE' });
+    DiscoverySource.hasMany(DiscoveryRun, { as: 'runs', foreignKey: 'source_id', onDelete: 'SET NULL', onUpdate: 'CASCADE' });
   };
 
   return DiscoverySource;

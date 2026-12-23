@@ -2,7 +2,8 @@
 
 const { SEARCH_RESULT_INGESTION_STATUSES, SEARCH_RESULT_TYPES } = require('../constants/discovery-constants');
 
-module.exports = (sequelize, DataTypes) => sequelize.define('DiscoverySearchResult', {
+module.exports = (sequelize, DataTypes) => {
+  const DiscoverySearchResult = sequelize.define('DiscoverySearchResult', {
   id: { type: DataTypes.UUID, defaultValue: DataTypes.UUIDV4, allowNull: false, primaryKey: true },
   provider: { type: DataTypes.ENUM('tavily'), allowNull: false, defaultValue: 'tavily' },
   url_hash: { type: DataTypes.CHAR(64), allowNull: false },
@@ -36,4 +37,11 @@ module.exports = (sequelize, DataTypes) => sequelize.define('DiscoverySearchResu
     { name: 'discovery_search_result_board_candidate_idx', fields: ['result_type', 'board_candidate_processed_at'] },
     { name: 'discovery_search_results_ingestion_due_idx', fields: ['ingestion_status', 'next_ingestion_at', 'last_seen_at'] },
   ],
-});
+  });
+
+  DiscoverySearchResult.associate = ({ DiscoverySearchResultQuery }) => {
+    DiscoverySearchResult.hasMany(DiscoverySearchResultQuery, { as: 'queryGroups', foreignKey: 'search_result_id', onDelete: 'CASCADE', onUpdate: 'CASCADE' });
+  };
+
+  return DiscoverySearchResult;
+};
