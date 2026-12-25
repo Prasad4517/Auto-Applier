@@ -8,6 +8,16 @@ Each provider search, Tavily extraction, Brave persistent run, and approved regi
 
 Metrics added by the Phase 6F.1 migration are nullable on legacy rows because earlier runs did not record enough evidence to reconstruct them. A `NULL` historical metric means “not measured”; newly instrumented empty runs store zero. Apply pending migrations before starting the updated backend.
 
+## Query quality, source health, and dashboard (Phase 6F.2–6F.6)
+
+The Phase 6F quality migration adds per-run query-group metrics and a hashed association from persisted Tavily results to the query groups that returned them. It stores no raw search text, profile ID, user ID, or resume content. Legacy search results without that association are attributed to an unknown cohort; the dashboard does not infer a cohort from the latest query row.
+
+Quality rates include their numerator and denominator. Rates with no denominator are returned as `insufficient_data`, and older run counters remain unknown when they were not recorded. Query priority changes require at least three attempts and 20 returned results, stay within the configured bounded adjustment, preserve a 20% exploration share when candidates are available, and balance selections by non-identifying cohort and query kind. These changes rank eligible queries only; they do not approve sources or change provider budgets.
+
+The admin-only dashboard endpoints are `GET /api/discovery/dashboard`, `/runs`, `/runs/:runId`, `/metrics/providers`, `/metrics/queries`, `/metrics/coverage`, and `/metrics/health`. Date ranges use UTC and are limited to 90 days; pagination is bounded. The UI is at `/admin/discovery` and shows persisted metrics, permission and retry states, provider readiness, budgets, coverage, query groups, and recent run detail. Source health is capped at 500 displayed sources and reports when its state counts are partial. Coverage is based on configured sources and observed jobs; it does not represent all available jobs or the whole internet.
+
+The dashboard reads profile readiness and reports a missing active verified target profile without creating or changing profile data. It does not run provider health checks, start discovery, send email, or change provider settings. Live provider and outbound email behavior remain behind the existing explicit configuration and permission gates.
+
 ## Brave Search API data rights
 
 The global `DISCOVERY_ENABLED` switch is controlled in `src/constants/discovery-constants.js`. Keep `BRAVE_STORAGE_RIGHTS_CONFIRMED=false` unless Brave has given you written rights for the planned persistence and processing. Brave's current terms prohibit retaining Search API data and creating derivative works without an applicable agreement. Included monthly credits do not grant storage rights. See [Brave API terms](https://api-dashboard.search.brave.com/terms-of-service) and [Brave API help](https://api-dashboard.search.brave.com/documentation/resources/help-feedback).
@@ -83,6 +93,8 @@ npm run db:migrate:status
 ```
 
 The opportunity migration creates `walkin_drives`, discovery run/usage tables and adds evidence, status, dedupe and application-draft fields to existing tables. The API checks this schema during startup and reports the missing migration if it has not been applied.
+
+For Phase 6F, apply `20261223110000000-add-discovery-run-metrics.js` followed by `20261224110000000-add-discovery-query-quality-metrics.js`. Both migrations are additive and idempotent. The second migration is required for the dashboard and startup schema check; its status must report `up` before deploying the updated backend.
 
 ## Main endpoints
 

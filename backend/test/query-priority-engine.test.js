@@ -83,3 +83,15 @@ test('fair selector handles a single cohort and invalid limits', () => {
   assert.deepEqual(selectFairQueries(items, 0), []);
   assert.deepEqual(selectFairQueries(null, 4), []);
 });
+
+test('fair selector reserves exploration even when the selected groups have low-yield history', () => {
+  const queries = [
+    { queryHash: hash('1'), cohortHash: hash('a'), kind: 'role', priorityScore: 30, priorityReason: 'low_yield_history' },
+    { queryHash: hash('2'), cohortHash: hash('b'), kind: 'role', priorityScore: 29, priorityReason: 'low_yield_history' },
+    { queryHash: hash('3'), cohortHash: hash('c'), kind: 'role', priorityScore: 28, priorityReason: 'low_yield_history' },
+    { queryHash: hash('4'), cohortHash: hash('d'), kind: 'skill', priorityScore: 5, priorityReason: 'new_query_exploration' },
+  ];
+  const selected = selectFairQueries(queries, 3);
+  assert.equal(selected.length, 3);
+  assert.ok(selected.some((item) => item.priorityReason === 'new_query_exploration'));
+});

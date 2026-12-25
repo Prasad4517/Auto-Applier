@@ -19,6 +19,15 @@ export const DISCOVERY_PROVIDER_LABELS = Object.freeze({
   hacker_news: 'Hacker News',
 })
 
+export const DISCOVERY_SOURCE_TYPES = Object.freeze([
+  'greenhouse',
+  'lever',
+  'ashby',
+  'rss',
+  'jooble',
+  'hacker_news',
+])
+
 export const DISCOVERY_DASHBOARD_PERIODS = Object.freeze([
   { value: 'today', label: 'Today (UTC)' },
   { value: '24h', label: 'Last 24 hours' },
@@ -26,6 +35,18 @@ export const DISCOVERY_DASHBOARD_PERIODS = Object.freeze([
   { value: '30d', label: 'Last 30 days' },
   { value: 'custom', label: 'Custom range' },
 ])
+
+export const DISCOVERY_RUN_STATUS_OPTIONS = Object.freeze([
+  { value: 'all', label: 'All statuses' },
+  { value: 'running', label: 'Running' },
+  { value: 'succeeded', label: 'Succeeded' },
+  { value: 'partial', label: 'Partial' },
+  { value: 'failed', label: 'Failed' },
+])
+
+export const DISCOVERY_DASHBOARD_REFRESH_INTERVAL_MS = 60_000
+export const DISCOVERY_DASHBOARD_RUN_PAGE_SIZE = 8
+export const DISCOVERY_DASHBOARD_QUERY_PAGE_SIZE = 10
 
 export const DISCOVERY_HEALTH_LABELS = Object.freeze({
   healthy: 'Healthy',

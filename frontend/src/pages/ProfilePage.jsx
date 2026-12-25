@@ -13,6 +13,7 @@ export default function ProfilePage() {
   const navigate = useNavigate()
   const [profile, setProfile] = useState(emptyProfile())
   const [profileExists, setProfileExists] = useState(false)
+  const [profileSource, setProfileSource] = useState(null)
   const [loading, setLoading] = useState(true)
   const [loaded, setLoaded] = useState(false)
   const [loadVersion, setLoadVersion] = useState(0)
@@ -33,6 +34,7 @@ export default function ProfilePage() {
         setProfile(nextProfile)
         setSavedSnapshot(JSON.stringify(cleanProfileForSave(nextProfile)))
         setProfileExists(result.exists)
+        setProfileSource(result.source || null)
         setLoaded(true)
       })
       .catch((requestError) => { if (active) { setError(requestError.message); setLoaded(false) } })
@@ -58,6 +60,7 @@ export default function ProfilePage() {
       setProfile(nextProfile)
       setSavedSnapshot(JSON.stringify(cleanProfileForSave(nextProfile)))
       setProfileExists(true)
+      setProfileSource(null)
       setSuccess('Your profile is saved.')
     } catch (requestError) {
       setError(requestError.message)
@@ -105,7 +108,11 @@ export default function ProfilePage() {
           <div className="profile-page-card"><div className="inline-message inline-message--error" role="alert">{error || 'The profile could not be loaded.'}</div><button className="secondary-button" type="button" onClick={() => { setLoading(true); setError(''); setLoadVersion((current) => current + 1) }}>Try again</button></div>
         ) : (
           <section className="profile-page-card">
-            <div className="profile-state-note">{profileExists ? 'This is the profile currently used for job matching.' : 'No confirmed profile yet. Add details here or start with a resume.'}</div>
+            <div className="profile-state-note">{profileExists
+              ? 'This is the profile currently used for job matching.'
+              : profileSource === 'resume_draft'
+                ? 'Available details were prefilled from your latest parsed resume. Review and save them to create your profile.'
+                : 'No confirmed profile yet. Add details here or start with a resume.'}</div>
             <ResumeProfileForm profile={profile} onChange={handleProfileChange} onSubmit={handleSubmit} submitting={saving} disabled={uploading} submitLabel="Save changes" error={error} success={success} readOnlyExperience stickyActions hasUnsavedChanges={hasUnsavedChanges} />
           </section>
         )}

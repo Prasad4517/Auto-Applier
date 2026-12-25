@@ -7,7 +7,6 @@ const {
   DiscoveryProviderUsage,
   DiscoverySearchResult,
   DiscoverySearchResultQuery,
-  DiscoverySearchQuery,
   sequelize,
 } = require('../../models');
 const {
@@ -138,7 +137,6 @@ function createSearchResultIngestionService({
   provider = null,
   resultModel = DiscoverySearchResult,
   resultQueryModel = DiscoverySearchResultQuery,
-  queryModel = DiscoverySearchQuery,
   settings: extractionSettings = settings,
   now = () => new Date(),
 } = {}) {
@@ -153,7 +151,7 @@ function createSearchResultIngestionService({
     safetyReserve: extractionSettings.tavilyCreditSafetyReserve,
   };
 
-  async function processResult(result, extractedContent, profiles) {
+  async function processResult(result, extractedContent, profiles, metrics = null) {
     const page = result.page;
     const rawContent = typeof extractedContent === 'string' && extractedContent.trim().length >= 120
       ? extractedContent.trim().slice(0, extractionSettings.maxPageTextCharacters)
@@ -169,6 +167,7 @@ function createSearchResultIngestionService({
       return { ...saved, matchSummary };
     }
 
+    if (metrics?.recordApiRequests) metrics.recordApiRequests();
     const extracted = await extractOpportunity(pageForExtraction);
     const deterministicEmail = findEmailApplication(rawContent);
     if (deterministicEmail && extracted?.isHiring?.value === true
@@ -232,11 +231,9 @@ function createSearchResultIngestionService({
     });
     const eligible = results.filter(safeSourceResult);
     const rejected = results.filter((result) => !safeSourceResult(result));
-    if (rejected.length > 0) runMetrics.recordRejectedResult(rejected.length);
-    for (const result of rejected) await result.update({ ingestion_status: 'ignored', last_ingestion_error_code: 'SOURCE_HOST_NOT_APPROVED', last_ingestion_attempt_at: at });
     const queryGroupsByResult = new Map();
-    if (runId && eligible.length > 0) {
-      const resultIds = eligible.map((result) => result.id);
+    if (runId && results.length > 0) {
+      const resultIds = results.map((result) => result.id);
       const associations = await resultQueryModel.findAll({
         where: { search_result_id: { [Op.in]: resultIds }, provider: 'tavily' },
         attributes: ['search_result_id', 'query_hash', 'cohort_hash', 'query_kind'],
@@ -249,26 +246,17 @@ function createSearchResultIngestionService({
           queryKind: association.query_kind,
         });
       }
-      const missingHashes = eligible.filter((result) => !queryGroupsByResult.has(result.id))
-        .map((result) => result.query_hash).filter(Boolean);
-      if (missingHashes.length > 0) {
-        const histories = await queryModel.findAll({
-          where: { provider: 'tavily', query_hash: { [Op.in]: [...new Set(missingHashes)] } },
-          attributes: ['query_hash', 'cohort_hash', 'query_kind'],
-        });
-        const historyByHash = new Map(histories.map((item) => [item.query_hash, item]));
-        for (const result of eligible) {
-          if (queryGroupsByResult.has(result.id) || !result.query_hash) continue;
-          const history = historyByHash.get(result.query_hash);
-          queryGroupsByResult.set(result.id, [{
-            queryHash: result.query_hash,
-            cohortHash: history?.cohort_hash || null,
-            queryKind: history?.query_kind || 'unknown',
-          }]);
-        }
+      for (const result of results) {
+        if (queryGroupsByResult.has(result.id) || !result.query_hash) continue;
+        // Legacy result rows retained only a query hash, not enough evidence to restore cohort attribution.
+        queryGroupsByResult.set(result.id, [{ queryHash: result.query_hash, queryKind: 'unknown' }]);
       }
     }
     const groupsForResult = (result) => queryGroupsByResult.get(result.id) || [];
+    for (const result of rejected) {
+      runMetrics.recordRejectedResult(1, groupsForResult(result));
+      await result.update({ ingestion_status: 'ignored', last_ingestion_error_code: 'SOURCE_HOST_NOT_APPROVED', last_ingestion_attempt_at: at });
+    }
     console.info('[discovery][ingestion] Tavily ingestion started.', {
       candidateResults: results.length,
       eligibleResults: eligible.length,
@@ -422,12 +410,13 @@ function createSearchResultIngestionService({
           });
           failures += 1;
           runMetrics.recordProviderFailure();
+          runMetrics.recordFailedRequest();
           runMetrics.recordQueryProviderFailure(groupsForResult(result));
           console.warn('[discovery][ingestion] Extract response omitted a requested page.', { resultId: result.id, retryable });
           continue;
         }
         try {
-          const saved = await processResult({ ...result, page }, content, loadedProfiles);
+          const saved = await processResult({ ...result, page }, content, loadedProfiles, runMetrics);
           const job = saved?.job || null;
           const queryGroups = groupsForResult(result);
           await result.update({
@@ -486,6 +475,7 @@ function createSearchResultIngestionService({
             if (retryable || ['OPENAI_AUTH_FAILED', 'OPENAI_NOT_CONFIGURED'].includes(error.code)) {
               runMetrics.recordProviderFailure();
               runMetrics.recordQueryProviderFailure(groupsForResult(result));
+              if (error.retryable || error.code === 'OPENAI_AUTH_FAILED') runMetrics.recordFailedRequest();
             } else runMetrics.recordRejectedResult(1, groupsForResult(result));
           }
           console.error('[discovery][ingestion] Result processing failed.', {

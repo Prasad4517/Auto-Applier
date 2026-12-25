@@ -5,6 +5,7 @@ const AppError = require('../../errors/app-error');
 const settings = require('../../config/discovery-settings');
 const {
   DISCOVERY_DASHBOARD_DEFAULT_PAGE_SIZE,
+  DISCOVERY_DASHBOARD_MAX_PAGE,
   DISCOVERY_DASHBOARD_MAX_PAGE_SIZE,
   DISCOVERY_DASHBOARD_MAX_RANGE_DAYS,
   DISCOVERY_DASHBOARD_PERIODS,
@@ -126,7 +127,7 @@ function parseDashboardFilters(query = {}, now = new Date()) {
     provider,
     sourceType,
     status,
-    page: parsePositiveInteger(query.page, 'page', 1, 100000),
+    page: parsePositiveInteger(query.page, 'page', 1, DISCOVERY_DASHBOARD_MAX_PAGE),
     pageSize: parsePositiveInteger(query.pageSize, 'pageSize', DISCOVERY_DASHBOARD_DEFAULT_PAGE_SIZE, DISCOVERY_DASHBOARD_MAX_PAGE_SIZE),
   };
 }
@@ -175,8 +176,8 @@ function sourceHealthState(source, checkpoint, latestRun, now = new Date(), joob
   if (source.permission_status !== 'approved' || !String(source.permission_reference || '').trim()) return 'pending_review';
   if (!source.enabled) return 'disabled';
   if (source.source_type === 'jooble' && !joobleConfigured) return 'not_configured';
-  if (!latestRun && !checkpoint?.last_success_at) return 'never_scanned';
   if (checkpoint?.next_run_at && new Date(checkpoint.next_run_at).getTime() > now.getTime() && (checkpoint.failure_count || 0) > 0) return 'backoff';
+  if (!latestRun && !checkpoint?.last_success_at) return 'never_scanned';
   if (latestRun?.status === 'failed') return 'failed';
   if (latestRun?.status === 'partial' || (checkpoint?.failure_count || 0) > 0) return 'degraded';
   if (latestRun?.status === 'succeeded' || checkpoint?.last_success_at) return 'healthy';
@@ -288,12 +289,12 @@ function createDiscoveryDashboardService({
       where,
       attributes: [
         'provider', 'query_kind', 'cohort_hash',
-        [db.fn('COUNT', db.col('id')), 'query_runs'],
+        [db.fn('SUM', db.col('queries_attempted')), 'query_runs'],
         [db.fn('COUNT', db.fn('DISTINCT', db.col('query_hash'))), 'query_group_count'],
         ...['queries_attempted', 'results_returned', 'failed_requests', 'extraction_attempts', 'extraction_successes', 'verified_jobs', 'fresh_verified_jobs', 'email_application_jobs', 'duplicate_candidates', 'jobs_with_duplicate_candidate', 'rejected_results', 'evaluated_matches', 'relevant_matches', 'credits_consumed'].map((field) => [db.fn('SUM', db.col(field)), field]),
       ],
       group: ['provider', 'query_kind', 'cohort_hash'],
-      order: [[db.fn('SUM', db.col('relevant_matches')), 'DESC'], ['query_kind', 'ASC']],
+      order: [[db.fn('SUM', db.col('relevant_matches')), 'DESC'], ['query_kind', 'ASC'], ['cohort_hash', 'ASC']],
       limit: filters.pageSize + 1,
       offset: (filters.page - 1) * filters.pageSize,
       raw: true,
@@ -321,7 +322,7 @@ function createDiscoveryDashboardService({
       sourceModel.findAll({
         attributes: ['id', 'source_type', 'company_name', 'country', 'permission_status', 'permission_reference', 'enabled', 'last_scanned_at', 'last_error_code'],
         include: [{ association: 'checkpoint', required: false, attributes: ['last_success_at', 'next_run_at', 'failure_count', 'last_error_code'] }],
-        order: [['created_at', 'DESC']],
+        order: [['created_at', 'DESC'], ['id', 'DESC']],
         limit: DISCOVERY_DASHBOARD_MAX_PAGE_SIZE * 5,
       }),
     ]);
@@ -447,9 +448,20 @@ function createDiscoveryDashboardService({
       const row = usageByProvider.get(provider) || {};
       const requestLimit = provider === 'tavily' ? serviceSettings.tavilyMonthlyRequestLimit : serviceSettings.braveTransientMonthlyRequestLimit;
       const creditLimit = provider === 'tavily' ? serviceSettings.tavilyMonthlyCreditLimit : null;
+      const searchEnabled = Boolean(serviceSettings.enabled && serviceSettings.providerSearchEnabled);
+      const credentialConfigured = Boolean(provider === 'tavily' ? serviceSettings.tavilyApiKey : serviceSettings.braveSearchApiKey);
+      const status = !searchEnabled ? 'disabled'
+        : (!credentialConfigured ? 'not_configured' : (requestLimit > 0 ? 'ready' : 'budget_not_configured'));
+      const extractionStatus = provider !== 'tavily' ? null
+        : (!searchEnabled || !serviceSettings.tavilyExtractEnabled ? 'disabled'
+          : (!credentialConfigured ? 'not_configured'
+            : (serviceSettings.tavilyExtractMonthlyRequestLimit > 0 && serviceSettings.tavilyExtractMonthlyCreditLimit > serviceSettings.tavilyCreditSafetyReserve
+              ? 'ready' : 'budget_not_configured')));
       return {
         provider,
-        status: requestLimit > 0 ? 'configured' : 'not_configured',
+        status,
+        searchEnabled,
+        credentialConfigured,
         requestsUsed: safeCount(row.request_count) ?? 0,
         requestsReserved: 0,
         requestLimit,
@@ -461,6 +473,7 @@ function createDiscoveryDashboardService({
         extractionCreditsReserved: safeCount(row.extract_credits_reserved) ?? 0,
         extractionRequestLimit: provider === 'tavily' ? serviceSettings.tavilyExtractMonthlyRequestLimit : null,
         extractionCreditLimit: provider === 'tavily' ? serviceSettings.tavilyExtractMonthlyCreditLimit : null,
+        extractionStatus,
       };
     });
   }
@@ -478,9 +491,10 @@ function createDiscoveryDashboardService({
     const alerts = [];
     if (!serviceSettings.enabled) alerts.push({ code: 'DISCOVERY_PAUSED', severity: 'warning', message: 'Discovery is paused by its global setting.' });
     if (profileCount === 0) alerts.push({ code: 'TARGET_PROFILE_MISSING', severity: 'attention', message: 'The configured discovery target has no active, verified profile. Complete the profile before personalized discovery.' , action: { label: 'Open profile', to: '/profile' } });
-    if (sourceHealth.counts.pending_review > 0) alerts.push({ code: 'SOURCES_PENDING_REVIEW', severity: 'attention', message: `${sourceHealth.counts.pending_review} source(s) are waiting for permission review.` });
+    if (sourceHealth.aggregateCounts.pending > 0) alerts.push({ code: 'SOURCES_PENDING_REVIEW', severity: 'attention', message: `${sourceHealth.aggregateCounts.pending} source(s) are waiting for permission review.` });
     if (sourceHealth.counts.backoff > 0) alerts.push({ code: 'SOURCES_IN_BACKOFF', severity: 'warning', message: `${sourceHealth.counts.backoff} source(s) are waiting before retry.` });
     if (serviceSettings.providerSearchEnabled && !serviceSettings.tavilyApiKey) alerts.push({ code: 'TAVILY_NOT_CONFIGURED', severity: 'warning', message: 'Provider search is enabled but Tavily credentials are not configured.' });
+    if (serviceSettings.providerSearchEnabled && !serviceSettings.braveSearchApiKey) alerts.push({ code: 'BRAVE_NOT_CONFIGURED', severity: 'info', message: 'Brave search is enabled but transient preview credentials are not configured.' });
     if (!serviceSettings.tavilyExtractEnabled) alerts.push({ code: 'EXTRACTION_DISABLED', severity: 'info', message: 'Tavily page extraction is disabled.' });
     for (const budget of budgetUsage) {
       if (budget.requestLimit > 0 && budget.requestsUsed + budget.requestsReserved >= budget.requestLimit) {
@@ -538,7 +552,7 @@ function createDiscoveryDashboardService({
         'extraction_successes', 'jobs_with_duplicate_candidate', 'evaluated_matches', 'relevant_matches',
         'duration_ms', 'error_code', 'started_at', 'finished_at',
       ],
-      order: [['started_at', 'DESC']],
+      order: [['started_at', 'DESC'], ['id', 'DESC']],
       limit: filters.pageSize,
       offset: (filters.page - 1) * filters.pageSize,
     });
@@ -567,16 +581,17 @@ function createDiscoveryDashboardService({
         'jobs_with_duplicate_candidate', 'rejected_results', 'evaluated_matches', 'relevant_matches', 'credits_consumed',
       ],
       order: [['results_returned', 'DESC']],
-      limit: DISCOVERY_DASHBOARD_MAX_PAGE_SIZE,
+      limit: DISCOVERY_DASHBOARD_MAX_PAGE_SIZE + 1,
     });
+    const queryRows = queryMetrics.slice(0, DISCOVERY_DASHBOARD_MAX_PAGE_SIZE);
     return {
       run: run.get ? run.get({ plain: true }) : run,
-      queryGroups: queryMetrics.map((instance) => {
+      queryGroups: queryRows.map((instance) => {
         const row = instance.get ? instance.get({ plain: true }) : instance;
         const { rates } = aggregateQueryMetricRows([row]);
         return { ...row, cohortKey: String(row.cohort_hash).slice(0, 10), cohort_hash: undefined, quality: rates };
       }),
-      queryGroupsTruncated: queryMetrics.length === DISCOVERY_DASHBOARD_MAX_PAGE_SIZE,
+      queryGroupsTruncated: queryMetrics.length > DISCOVERY_DASHBOARD_MAX_PAGE_SIZE,
     };
   }
 

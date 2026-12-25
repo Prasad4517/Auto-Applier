@@ -422,6 +422,7 @@ async function processOpportunity(result, profiles, run, runMetrics) {
     });
     return null;
   }
+  runMetrics.recordApiRequests();
   const extracted = await extractOpportunity(page);
   const opportunity = validateExtraction(extracted, page.text, page.canonicalUrl, sourceHost(page.canonicalUrl));
   if (!opportunity) {
@@ -617,6 +618,7 @@ async function runDiscovery(runType = 'manual') {
                 if (error.retryable || ['OPENAI_AUTH_FAILED', 'OPENAI_NOT_CONFIGURED'].includes(error.code)) {
                   runMetrics.recordProviderFailure();
                   runMetrics.recordQueryProviderFailure(metadata);
+                  if (error.retryable || error.code === 'OPENAI_AUTH_FAILED') runMetrics.recordFailedRequest();
                 } else runMetrics.recordRejectedResult(1, metadata);
                 await run.update({ error_code: error.code });
                 console.warn('[discovery][brave] Approved page extraction failed.', {

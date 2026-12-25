@@ -151,6 +151,7 @@ function createProviderQueryEngine({ router, repository, settings, now = () => n
         console.warn('[discovery][provider] Search stopped by budget or query cooldown.', { provider: providerName, queryNumber: queryIndex + 1, code: reservation.code });
         break;
       }
+      queryMetric.attempted = true;
 
       let response;
       try {

@@ -97,6 +97,15 @@ async function processResume(resume) {
       next_attempt_at: null,
       processing_error_code: null,
     });
+    console.info('Resume extraction completed.', {
+      resumeId: resume.id,
+      skills: normalized.skills.length,
+      workExperience: normalized.work_experience.length,
+      education: normalized.education.length,
+      projects: normalized.projects.length,
+      certifications: normalized.certifications.length,
+      warnings: normalized.warnings.length,
+    });
   } catch (error) {
     if (error instanceof ResumeProcessingError && error.code === 'MALWARE_DETECTED') {
       await resume.update({

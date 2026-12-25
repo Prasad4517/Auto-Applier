@@ -322,6 +322,7 @@ function validateAndNormalizeExtraction(rawValue, parsedText) {
       location: field(personal.location, 'Location'),
       linkedin_url: validatedUrl(personal.linkedin_url, parsedText, warnings, 'LinkedIn URL'),
       github_url: validatedUrl(personal.github_url, parsedText, warnings, 'GitHub URL'),
+      portfolio_url: validatedUrl(personal.portfolio_url, parsedText, warnings, 'Portfolio URL'),
     },
     headline: field(raw.headline, 'Headline'),
     professional_summary: field(raw.professional_summary, 'Professional summary'),

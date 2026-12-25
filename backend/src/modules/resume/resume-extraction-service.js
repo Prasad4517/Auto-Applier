@@ -25,7 +25,7 @@ const MONTHS = new Map([
 ]);
 const MONTH_NAME = '(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)';
 const DATE_TOKEN = `(?:${MONTH_NAME}\\.?\\s+\\d{4}|(?:0?[1-9]|1[0-2])[/-]\\d{4}|(?:19|20)\\d{2}[/-](?:0?[1-9]|1[0-2])|(?:19|20)\\d{2})`;
-const DATE_RANGE = new RegExp(`(${DATE_TOKEN})\\s*(?:-|–|—|\\bto\\b|\\buntil\\b)\\s*(present|current|now|${DATE_TOKEN})`, 'i');
+const DATE_RANGE = new RegExp(`(${DATE_TOKEN})\\s*(?:-|\\u2010|\\u2011|\\u2012|\\u2013|\\u2014|\\u2015|\\u2212|\\bto\\b|\\buntil\\b)\\s*(present|current|now|${DATE_TOKEN})`, 'i');
 const ROLE_WORDS = /\b(developer|engineer|manager|analyst|consultant|intern|designer|architect|administrator|lead|specialist|scientist|director|executive|associate|technician|tester|qa|product owner|scrum master|data engineer|devops)\b/i;
 const COMPANY_WORDS = /\b(incorporated|inc\.?|llc|ltd\.?|limited|corp\.?|corporation|pvt\.?|private|technologies|solutions|systems|labs|studio|university|college|bank|group|consulting|services)\b/i;
 const DEGREE_WORDS = /\b(b\.?\s?tech|b\.?\s?e\.?|b\.?\s?sc|b\.?\s?s\.?|bca|bba|bcom|b\.?\s?com|m\.?\s?tech|m\.?\s?e\.?|m\.?\s?sc|m\.?\s?s\.?|mca|mba|ph\.?\s?d\.?|bachelor(?:'s)?|master(?:'s)?|diploma|associate(?:'s)?|high school|10th|12th|hsc|ssc)\b/i;
@@ -86,13 +86,32 @@ function labeledValue(lines, labels) {
   return null;
 }
 
-function firstUrl(lines, hostPattern) {
+function firstUrl(lines, hostPattern, excludedHostPattern = null) {
   for (const line of lines) {
-    const match = line.match(/(?:https?:\/\/|www\.)[^\s<>]+|(?:linkedin\.com\/in|github\.com\/)[^\s<>]+/i);
-    if (!match) continue;
-    const candidate = match[0].replace(/[),.;]+$/g, '');
-    const value = /^https?:\/\//i.test(candidate) ? candidate : `https://${candidate.replace(/^www\./i, '')}`;
-    if (hostPattern.test(value)) return { value, evidence: line };
+    const matches = line.matchAll(/(?:https?:\/\/|www\.)[^\s<>"']+|(?<![\w@])(?:[a-z0-9-]+\.)+[a-z]{2,}(?:\/[^\s<>"']*)?/gi);
+    for (const match of matches) {
+      const candidate = match[0].replace(/[),.;|]+$/g, '');
+      const value = /^https?:\/\//i.test(candidate) ? candidate : `https://${candidate.replace(/^www\./i, '')}`;
+      if (hostPattern.test(value) && !excludedHostPattern?.test(value)) return { value, evidence: line };
+    }
+  }
+  return null;
+}
+
+function extractLocation(lines) {
+  const labeled = labeledValue(lines, 'location|based in|address|city|residing in');
+  if (labeled) {
+    const value = labeled.value.split(/\s*[|\u2022]\s*/)[0].trim();
+    return value ? { ...labeled, value } : null;
+  }
+  for (const line of lines) {
+    const candidate = line.split(/\s*[|\u2022]\s*/)[0].trim();
+    if (candidate.length < 4 || candidate.length > 90 || /@|https?:|www\.|\d{5,}|\b(?:linkedin|github|phone|mobile|email)\b/i.test(candidate)) continue;
+    if (ROLE_WORDS.test(candidate) || DEGREE_WORDS.test(candidate)) continue;
+    const parts = candidate.split(',').map((part) => part.trim());
+    if (parts.length >= 2 && parts.length <= 3 && parts.every((part) => /^[\p{L}\p{M} .'()-]{2,45}$/u.test(part))) {
+      return { value: candidate, evidence: line };
+    }
   }
   return null;
 }
@@ -123,7 +142,7 @@ function extractName(headerLines) {
   const excluded = /\b(resume|curriculum vitae|profile|summary|developer|engineer|manager|analyst|consultant|designer|architect|objective|email|phone|mobile|linkedin|github)\b/i;
   for (const line of headerLines.slice(0, 12)) {
     const candidate = line.split(/[|•]/)[0].replace(/\s+-\s+.*$/, '').trim();
-    if (candidate.length < 3 || candidate.length > 70 || excluded.test(candidate)) continue;
+    if (candidate.length < 2 || candidate.length > 70 || excluded.test(candidate)) continue;
     if (/@|https?:|\d{3}|[<>]/i.test(candidate)) continue;
     const words = candidate.split(/\s+/);
     if (words.length >= 2 && words.length <= 5 && words.every((word) => /^[\p{L}][\p{L}'’.\-]*$/u.test(word))) {
@@ -137,7 +156,7 @@ function escapeRegExp(value) {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
-function extractSkills(lines, confidence) {
+function extractSkills(lines, confidence, allowUnlistedSkills = false) {
   const found = new Map();
   for (const evidence of lines) {
     const occupied = [];
@@ -155,7 +174,7 @@ function extractSkills(lines, confidence) {
         const end = start + match[1].length;
         if (occupied.some(([priorStart, priorEnd]) => start < priorEnd && end > priorStart)) continue;
         occupied.push([start, end]);
-        const key = candidate.name.toLocaleLowerCase('en');
+        const key = candidate.name.toLocaleLowerCase('en').normalize('NFKC').replace(/[^\p{L}\p{N}+#]/gu, '');
         if (!found.has(key)) {
           found.set(key, {
             name: candidate.name,
@@ -167,11 +186,26 @@ function extractSkills(lines, confidence) {
         }
       }
     }
+    if (allowUnlistedSkills) {
+      const tokens = evidence.replace(/^\s*(?:skills?|technologies|tools?|languages?|frameworks?|platforms?|databases?|programming(?:\s+languages?)?|soft\s+skills?)\s*[:=-]\s*/i, '')
+        .split(/[,;|\u2022\u00b7]+/)
+        .map((item) => item.replace(/^\s*[-*]+\s*/, '').trim())
+        .filter(Boolean);
+      for (const token of tokens) {
+        const key = token.toLocaleLowerCase('en').normalize('NFKC').replace(/[^\p{L}\p{N}+#]/gu, '');
+        const heading = /^(?:skills?|technologies|tools?|programming languages?|frameworks?|databases?|soft skills?|other)$/i.test(token);
+        const plausible = token.length <= 100 && token.split(/\s+/).length <= 6
+          && /^[\p{L}\p{N}][\p{L}\p{N}+#./ &'()-]*$/u.test(token)
+          && !/[.!?]$/.test(token) && !heading;
+        if (!plausible || !key || found.has(key)) continue;
+        found.set(key, { name: token, category: 'other', confidence, evidence, source: 'explicit' });
+      }
+    }
   }
   return [...found.values()];
 }
 
-function parseDateToken(token) {
+function parseDateToken(token, edge = 'start') {
   const value = token.trim().replace(/\./g, '');
   const monthName = new RegExp(`^(${MONTH_NAME})\\s+(\\d{4})$`, 'i').exec(value);
   if (monthName) {
@@ -182,6 +216,8 @@ function parseDateToken(token) {
   if (yearFirst) return `${yearFirst[1]}-${String(Number(yearFirst[2])).padStart(2, '0')}`;
   const numeric = /^(0?[1-9]|1[0-2])[/-](\d{4})$/.exec(value);
   if (numeric) return `${numeric[2]}-${String(Number(numeric[1])).padStart(2, '0')}`;
+  const yearOnly = /^(?:19|20)\d{2}$/.exec(value);
+  if (yearOnly) return `${value}-${edge === 'end' ? '12' : '01'}`;
   return null;
 }
 
@@ -189,18 +225,29 @@ function parseExperience(lines) {
   const ranges = [];
   lines.forEach((line, index) => {
     const match = DATE_RANGE.exec(line);
-    if (match) ranges.push({ index, line, start: parseDateToken(match[1]), end: /^(present|current|now)$/i.test(match[2]) ? null : parseDateToken(match[2]), isCurrent: /^(present|current|now)$/i.test(match[2]) });
+    if (match) ranges.push({ index, line, start: parseDateToken(match[1], 'start'), end: /^(present|current|now)$/i.test(match[2]) ? null : parseDateToken(match[2], 'end'), isCurrent: /^(present|current|now)$/i.test(match[2]), hasDate: true });
   });
+  lines.forEach((line, index) => {
+    const labeledRole = /^\s*(?:title|job title|position|designation|role)\s*[:=-]\s*.+/i.test(line);
+    const likelyRole = (ROLE_WORDS.test(line) || labeledRole) && line.length <= 140
+      && !/^\s*[-*]\s+/.test(line)
+      && !/\b(?:developed|built|designed|implemented|managed|led|created|maintained|delivered|automated|improved|supported)\b/i.test(line);
+    const hasNearbyDate = ranges.some((range) => Math.abs(range.index - index) <= 3);
+    if (likelyRole && !hasNearbyDate) {
+      ranges.push({ index, line, start: null, end: null, isCurrent: false, hasDate: false });
+    }
+  });
+  ranges.sort((left, right) => left.index - right.index);
 
   const experiences = [];
   for (let index = 0; index < ranges.length; index += 1) {
     const range = ranges[index];
     const priorRangeIndex = ranges[index - 1]?.index ?? -1;
     const nextRangeIndex = ranges[index + 1]?.index ?? lines.length;
-    const startIndex = Math.max(priorRangeIndex + 1, range.index - 3);
-    const endIndex = Math.min(nextRangeIndex, range.index + 80);
+    const startIndex = range.hasDate ? Math.max(priorRangeIndex + 1, range.index - 3) : Math.max(priorRangeIndex + 1, range.index - 2);
+    const endIndex = range.hasDate ? Math.min(nextRangeIndex, range.index + 80) : nextRangeIndex;
     const context = lines.slice(startIndex, endIndex).filter(Boolean);
-    const withoutDate = range.line.replace(DATE_RANGE, '').trim();
+    const withoutDate = range.hasDate ? range.line.replace(DATE_RANGE, '').trim() : range.line;
     const titleLabel = labeledValue(context, 'title|job title|position|designation|role');
     const companyLabel = labeledValue(context, 'company|employer|organization|organisation');
     let title = titleLabel;
@@ -251,7 +298,9 @@ function parseExperience(lines) {
       employment_type: employmentType ? field(employmentType, employmentLine, 0.7) : blankField(),
       start_date: range.start ? field(range.start, range.line, 0.78) : blankField(),
       end_date: range.end ? field(range.end, range.line, 0.78) : blankField(),
-      is_current: range.isCurrent ? { value: true, confidence: 0.95, evidence: range.line, source: 'explicit' } : { value: false, confidence: 0.74, evidence: range.line, source: 'explicit' },
+      is_current: range.isCurrent
+        ? { value: true, confidence: 0.95, evidence: range.line, source: 'explicit' }
+        : range.hasDate ? { value: false, confidence: 0.74, evidence: range.line, source: 'explicit' } : blankField(),
       responsibilities: [...new Set(bullets)].slice(0, 30).map((line) => ({ value: line.replace(/^[•▪◦*-]\s*/, '').trim(), confidence: 0.67, evidence: line, source: 'explicit' })),
       technologies,
     };
@@ -266,6 +315,21 @@ function extractEducation(lines) {
   const entries = [];
   const degreeIndices = [];
   lines.forEach((line, index) => { if (DEGREE_WORDS.test(line)) degreeIndices.push(index); });
+  if (degreeIndices.length === 0) {
+    const institutionLine = lines.find((line) => /\b(?:university|college|school|institute|academy)\b/i.test(line));
+    const yearLine = lines.find((line) => /\b(?:19|20)\d{2}\b/.test(line));
+    const years = yearLine?.match(/\b((?:19|20)\d{2})\b/g) || [];
+    if (institutionLine || years.length) {
+      entries.push({
+        institution: institutionLine ? field(institutionLine.replace(/\s*[-|,]?\s*(?:19|20)\d{2}(?:\s*[-–—]\s*(?:19|20)\d{2})?\s*$/, '').trim(), institutionLine, 0.65) : blankField(),
+        degree: blankField(),
+        specialization: blankField(),
+        passing_year: years.length ? yearField(years[years.length - 1], yearLine, 0.68) : blankField(),
+        grade: blankField(),
+      });
+    }
+    return entries;
+  }
   for (let position = 0; position < degreeIndices.length; position += 1) {
     const index = degreeIndices[position];
     const start = Math.max(position ? degreeIndices[position - 1] + 1 : 0, index - 1);
@@ -312,15 +376,50 @@ function rawLinesOf(sections, name) {
   return (sections.get(name) || []).map((line) => line.trim());
 }
 
+function splitProjectBlocks(lines) {
+  const blocks = [];
+  let current = [];
+  const actionWords = /\b(?:built|created|developed|designed|implemented|launched|managed|maintained|deployed|automated|improved|integrated)\b/i;
+  for (const line of lines) {
+    if (!line) {
+      if (current.length) blocks.push(current);
+      current = [];
+      continue;
+    }
+    const explicitHeading = /^project(?:\s+\d+)?\s*[:|-]\s*.+$/i.test(line);
+    const titleHeading = line.length <= 100
+      && /^[\p{Lu}\p{N}][\p{L}\p{N} .&'()/-]*$/u.test(line)
+      && line.split(/\s+/).length <= 9
+      && !/^(?:a|an|the)\s/i.test(line)
+      && !actionWords.test(line);
+    if (current.length && (explicitHeading || titleHeading)) {
+      blocks.push(current);
+      current = [];
+    }
+    current.push(line);
+  }
+  if (current.length) blocks.push(current);
+  return blocks;
+}
+
 function extractProjects(lines) {
-  return splitBlocks(lines).map((block) => {
+  return splitProjectBlocks(lines).map((block) => {
     const first = block[0];
     const named = first.match(/^project(?:\s+\d+)?\s*[:|-]\s*(.+)$/i);
     const nameValue = named?.[1] || (!/^https?:\/\//i.test(first) && first.length <= 140 ? first.replace(/^[•▪◦*-]\s*/, '') : '');
-    const name = nameValue ? field(nameValue, first, 0.63) : blankField();
+    const extractedName = nameValue?.replace(/(?:https?:\/\/|www\.)\S+/gi, '').replace(/\s*[|,;:\-\u2010-\u2015]+\s*$/, '').trim();
+    const name = extractedName && !/^(?:github|gitlab|demo|website|project url|url)\s*[:=-]/i.test(extractedName)
+      ? field(extractedName, first, 0.63) : blankField();
     const links = firstUrl(block, /github\.com|gitlab\.com|https?:\/\//i);
-    const technologies = extractSkills(block, 0.68);
-    const descriptionLines = block.filter((line) => line !== first && !/^https?:\/\//i.test(line));
+    const knownTechnologies = extractSkills(block, 0.68);
+    const labeledTechnologyLines = block.filter((line) => /^\s*(?:technologies|technology|tech stack|tools|stack)\s*[:=-]/i.test(line));
+    const listedTechnologies = extractSkills(labeledTechnologyLines, 0.86, true);
+    const technologies = [...new Map([...knownTechnologies, ...listedTechnologies]
+      .map((skill) => [skill.name.toLocaleLowerCase('en').normalize('NFKC').replace(/[^\p{L}\p{N}+#]/gu, ''), skill])).values()];
+    const descriptionLines = block.filter((line) => line !== first
+      && !/^(?:https?:\/\/|www\.)/i.test(line)
+      && !/^\s*(?:technologies|technology|tech stack|tools|stack)\s*[:=-]/i.test(line)
+      && !/^\s*(?:github|gitlab|demo|website|project url|url)\s*[:=-]/i.test(line));
     const description = descriptionLines.length ? field(descriptionLines.join('\n'), descriptionLines.join('\n'), 0.6) : blankField();
     return {
       name,
@@ -394,7 +493,8 @@ function extractCandidateData(parsedText) {
   const email = extractEmail(text);
   const linkedin = firstUrl(header, /linkedin\.com\/in\//i);
   const github = firstUrl(header, /github\.com\//i);
-  const location = labeledValue(header, 'location|based in|address|city');
+  const portfolio = firstUrl(header, /https?:\/\//i, /(?:linkedin|github)\.com/i);
+  const location = extractLocation(header);
   const explicitHeadline = labeledValue(header, 'headline|professional title|current title');
   const explicitSummary = labeledValue(header, 'professional summary|summary|profile');
   const summaryLines = linesOf(sections, 'summary');
@@ -410,13 +510,14 @@ function extractCandidateData(parsedText) {
       location: location ? field(location.value, location.evidence, 0.74) : blankField(),
       linkedin_url: linkedin ? field(linkedin.value, linkedin.evidence, 0.92) : blankField(),
       github_url: github ? field(github.value, github.evidence, 0.92) : blankField(),
+      portfolio_url: portfolio ? field(portfolio.value, portfolio.evidence, 0.88) : blankField(),
     },
     headline: explicitHeadline ? field(explicitHeadline.value, explicitHeadline.evidence, 0.75) : blankField(),
     professional_summary: explicitSummary
       ? field(explicitSummary.value, explicitSummary.evidence, 0.75)
       : summaryLines.length ? field(summaryLines.join('\n'), summaryLines.join('\n'), 0.7) : blankField(),
     current_job_title: title ? field(title.value, title.evidence, 0.76) : currentExperience ? currentExperience.title : blankField(),
-    skills: extractSkills(skillLines, skillConfidence),
+    skills: extractSkills(skillLines, skillConfidence, sections.has('skills')),
     work_experience: experience,
     education,
     projects: extractProjects(rawLinesOf(sections, 'projects')),

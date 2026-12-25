@@ -57,6 +57,7 @@ const resumeExtractionSchema = z.object({
     location: scalarField,
     linkedin_url: scalarField,
     github_url: scalarField,
+    portfolio_url: scalarField,
   }),
   headline: scalarField,
   professional_summary: scalarField,
@@ -106,6 +107,7 @@ const profileSchema = z.object({
   current_location: nullableText(255),
   linkedin_url: nullableText(1000).default(null),
   github_url: nullableText(1000).default(null),
+  portfolio_url: nullableText(1000).default(null),
   current_job_title: nullableText(255),
   skills: z.array(z.object({
     name: z.string().min(1).max(100),

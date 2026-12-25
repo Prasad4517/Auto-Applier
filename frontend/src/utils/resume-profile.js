@@ -1,3 +1,5 @@
+import { CANDIDATE_PROFILE_LINK_FIELDS } from '../constants/resume-constants'
+
 export function emptyProfile() {
   return {
     full_name: null,
@@ -5,8 +7,7 @@ export function emptyProfile() {
     summary: null,
     phone: null,
     current_location: null,
-    linkedin_url: null,
-    github_url: null,
+    ...Object.fromEntries(CANDIDATE_PROFILE_LINK_FIELDS.map((field) => [field, null])),
     current_job_title: null,
     total_experience_months: null,
     full_time_experience_months: null,
@@ -54,6 +55,7 @@ export function profileFromExtraction(extracted) {
     current_location: valueOf(personal.location),
     linkedin_url: valueOf(personal.linkedin_url),
     github_url: valueOf(personal.github_url),
+    portfolio_url: valueOf(personal.portfolio_url),
     current_job_title: valueOf(data.current_job_title),
     total_experience_months: data.calculated_experience?.total_experience_months?.value ?? null,
     full_time_experience_months: data.calculated_experience?.full_time_experience_months?.value ?? null,
@@ -146,8 +148,7 @@ export function cleanProfileForSave(profile = {}) {
     summary: stringOrNull(profile.summary),
     phone: stringOrNull(profile.phone),
     current_location: stringOrNull(profile.current_location),
-    linkedin_url: stringOrNull(profile.linkedin_url),
-    github_url: stringOrNull(profile.github_url),
+    ...Object.fromEntries(CANDIDATE_PROFILE_LINK_FIELDS.map((field) => [field, stringOrNull(profile[field])])),
     current_job_title: stringOrNull(profile.current_job_title),
     skills,
     work_experience: workExperience,

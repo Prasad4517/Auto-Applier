@@ -6,9 +6,13 @@ import { useAuth } from '../auth/useAuth'
 import WorkspaceHeader from '../components/WorkspaceHeader'
 import '../discovery-dashboard.css'
 import {
+  DISCOVERY_DASHBOARD_QUERY_PAGE_SIZE,
+  DISCOVERY_DASHBOARD_REFRESH_INTERVAL_MS,
+  DISCOVERY_DASHBOARD_RUN_PAGE_SIZE,
   DISCOVERY_DASHBOARD_PERIODS,
   DISCOVERY_HEALTH_LABELS,
   DISCOVERY_PROVIDER_LABELS,
+  DISCOVERY_RUN_STATUS_OPTIONS,
   DISCOVERY_SOURCE_TYPES,
 } from '../constants/discovery-constants'
 import {
@@ -19,8 +23,6 @@ import {
   formatDashboardTime,
   getDiscoveryDashboardViewState,
 } from '../utils/discovery-dashboard'
-
-const REFRESH_INTERVAL_MS = 60_000
 
 function todayUtc() {
   return new Date().toISOString().slice(0, 10)
@@ -86,6 +88,7 @@ export default function DiscoveryDashboardPage() {
   const [filters, setFilters] = useState({ period: '7d', provider: 'all', sourceType: 'all', status: 'all', from: daysAgoUtc(7), to: todayUtc() })
   const [dashboard, setDashboard] = useState(null)
   const [runs, setRuns] = useState(null)
+  const [runPage, setRunPage] = useState(1)
   const [queryPage, setQueryPage] = useState(1)
   const [queryMetrics, setQueryMetrics] = useState(null)
   const [loading, setLoading] = useState(true)
@@ -106,6 +109,8 @@ export default function DiscoveryDashboardPage() {
     try { await signOut() } catch (requestError) { setSignOutError(requestError.message) }
   }, [signOut])
 
+  useEffect(() => () => { detailVersionRef.current += 1 }, [])
+
   useEffect(() => {
     let active = true
     let interval
@@ -121,10 +126,19 @@ export default function DiscoveryDashboardPage() {
       try {
         const [dashboardResult, runsResult, queryResult] = await Promise.all([
           discoveryApi.discoveryDashboard(query),
-          discoveryApi.discoveryRuns({ ...query, page: 1, pageSize: 8 }),
-          discoveryApi.discoveryQueryMetrics({ ...query, page: queryPage, pageSize: 10 }),
+          discoveryApi.discoveryRuns({ ...query, page: runPage, pageSize: DISCOVERY_DASHBOARD_RUN_PAGE_SIZE }),
+          discoveryApi.discoveryQueryMetrics({ ...query, page: queryPage, pageSize: DISCOVERY_DASHBOARD_QUERY_PAGE_SIZE }),
         ])
         if (!active || version !== versionRef.current) return
+        const validRunPage = Math.max(1, Math.min(runPage, runsResult.pageCount || 1))
+        if (validRunPage !== runPage) {
+          setRunPage(validRunPage)
+          return
+        }
+        if (queryPage > 1 && queryResult.items.length === 0) {
+          setQueryPage((page) => Math.max(1, page - 1))
+          return
+        }
         setDashboard(dashboardResult)
         setRuns(runsResult)
         setQueryMetrics(queryResult)
@@ -144,14 +158,14 @@ export default function DiscoveryDashboardPage() {
     }
     refreshRef.current = refresh
     void refresh()
-    interval = window.setInterval(() => { void refresh() }, REFRESH_INTERVAL_MS)
+    interval = window.setInterval(() => { void refresh() }, DISCOVERY_DASHBOARD_REFRESH_INTERVAL_MS)
     return () => {
       active = false
       versionRef.current += 1
       window.clearInterval(interval)
       if (refreshRef.current === refresh) refreshRef.current = null
     }
-  }, [filters, queryPage])
+  }, [filters, queryPage, runPage])
 
   async function openRun(runId) {
     if (selectedRun?.run?.id === runId) {
@@ -176,7 +190,18 @@ export default function DiscoveryDashboardPage() {
 
   function updateFilter(name, value) {
     setQueryPage(1)
+    setRunPage(1)
+    detailVersionRef.current += 1
     setSelectedRun(null)
+    setDetailError('')
+    setDetailLoading(false)
+    hasDataRef.current = false
+    setLoading(true)
+    setRefreshing(false)
+    setError(null)
+    setDashboard(null)
+    setRuns(null)
+    setQueryMetrics(null)
     setFilters((current) => ({ ...current, [name]: value }))
   }
 
@@ -211,12 +236,12 @@ export default function DiscoveryDashboardPage() {
         <section className="discovery-filter-bar" aria-label="Filter discovery analytics">
           <label>Period<select value={filters.period} onChange={(event) => updateFilter('period', event.target.value)}>{DISCOVERY_DASHBOARD_PERIODS.map((period) => <option key={period.value} value={period.value}>{period.label}</option>)}</select></label>
           {filters.period === 'custom' && <>
-            <label>From (UTC)<input type="date" value={filters.from} max={filters.to || todayUtc()} onChange={(event) => updateFilter('from', event.target.value)} /></label>
-            <label>To (UTC)<input type="date" value={filters.to} min={filters.from} max={todayUtc()} onChange={(event) => updateFilter('to', event.target.value)} /></label>
+            <label>From (UTC)<input type="date" value={filters.from} min={daysAgoUtc(90)} max={filters.to || todayUtc()} onChange={(event) => updateFilter('from', event.target.value)} /></label>
+            <label>To (UTC)<input type="date" value={filters.to} min={filters.from > daysAgoUtc(90) ? filters.from : daysAgoUtc(90)} max={todayUtc()} onChange={(event) => updateFilter('to', event.target.value)} /></label>
           </>}
           <label>Provider<select value={filters.provider} onChange={(event) => updateFilter('provider', event.target.value)}><option value="all">All providers</option>{Object.entries(DISCOVERY_PROVIDER_LABELS).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label>
           <label>Source type<select value={filters.sourceType} onChange={(event) => updateFilter('sourceType', event.target.value)}><option value="all">All source types</option>{DISCOVERY_SOURCE_TYPES.map((type) => <option key={type} value={type}>{DISCOVERY_PROVIDER_LABELS[type] || type}</option>)}</select></label>
-          <label>Run status<select value={filters.status} onChange={(event) => updateFilter('status', event.target.value)}><option value="all">All statuses</option><option value="running">Running</option><option value="succeeded">Succeeded</option><option value="partial">Partial</option><option value="failed">Failed</option></select></label>
+          <label>Run status<select value={filters.status} onChange={(event) => updateFilter('status', event.target.value)}>{DISCOVERY_RUN_STATUS_OPTIONS.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}</select></label>
         </section>
 
         {viewState === 'loading' && <section className="discovery-loading-state" aria-busy="true" aria-label="Loading discovery analytics"><span /><span /><span /><span /></section>}
@@ -234,9 +259,11 @@ export default function DiscoveryDashboardPage() {
 
             <section className="discovery-metric-grid" aria-label="Discovery run totals">
               <MetricCard icon={Search} label="Unique jobs observed" value={metrics.unique_jobs_discovered} detail={`${formatDashboardCount(metrics.results_returned)} results returned`} />
+              <MetricCard icon={Database} label="New jobs saved" value={metrics.jobs_saved} detail="New canonical job records" />
               <MetricCard icon={ShieldCheck} label="Source verified" value={metrics.verified_jobs} detail={`${formatDashboardCount(metrics.fresh_jobs)} currently fresh`} />
               <MetricCard icon={CheckCircle2} label="Relevant matches" value={metrics.relevant_matches} detail={`${formatDashboardCount(metrics.evaluated_matches)} profile-job checks`} />
-              <MetricCard icon={Clock3} label="Discovery runs" value={dashboard.summary?.runCount} detail={`${formatDashboardCount(metrics.failed_requests)} failed requests`} />
+              <MetricCard icon={Activity} label="Email application jobs" value={metrics.email_application_jobs} detail="Verified jobs with a source-listed HR email" />
+              <MetricCard icon={Clock3} label="Walk-in drives" value={metrics.walkin_drives} detail={`${formatDashboardCount(dashboard.summary?.runCount)} discovery runs`} />
             </section>
 
             <section className="discovery-panel discovery-quality-panel">
@@ -267,7 +294,7 @@ export default function DiscoveryDashboardPage() {
                 <div className="discovery-panel-heading"><div><span className="eyebrow eyebrow--green"><Database size={13} aria-hidden="true" /> SOURCE COVERAGE</span><h2>Registered sources</h2></div><span className="discovery-total-chip">{formatDashboardCount(sourceHealth?.total)} total</span></div>
                 {sourceHealth?.truncated && <p className="discovery-truncated-note">Showing {formatDashboardCount(sourceHealth.returned)} recent sources. Counts include all registered sources.</p>}
                 <div className="discovery-health-counts">{Object.entries(sourceHealth?.counts || {}).map(([state, count]) => <span key={state}><i className={statusClass(state)} />{DISCOVERY_HEALTH_LABELS[state] || state}<strong>{formatDashboardCount(count)}</strong></span>)}</div>
-                {!sourceHealth?.items?.length ? <EmptyPanel title="No registered sources" detail="Add a reviewed source in discovery settings to track its health here." /> : <div className="discovery-table-scroll"><table className="discovery-table"><thead><tr><th>Source</th><th>Health</th><th>Permission</th><th>Last successful scan</th><th>New jobs</th></tr></thead><tbody>{sourceHealth.items.map((source) => <tr key={source.id}><td><strong>{source.name || source.type}</strong><small>{DISCOVERY_PROVIDER_LABELS[source.type] || source.type}{source.country ? ` · ${source.country}` : ''}</small></td><td><span className={statusClass(source.health)}>{DISCOVERY_HEALTH_LABELS[source.health] || source.health}</span></td><td>{source.permissionStatus}{source.permissionReferenceAvailable ? ' · reference recorded' : ' · reference missing'}</td><td>{formatDashboardTime(source.lastSuccessfulScanAt)}</td><td>{formatDashboardCount(source.newJobsDiscovered)}</td></tr>)}</tbody></table></div>}
+                {!sourceHealth?.items?.length ? <EmptyPanel title="No registered sources" detail="Add a reviewed source in discovery settings to track its health here." /> : <div className="discovery-table-scroll"><table className="discovery-table"><thead><tr><th>Source</th><th>Health</th><th>Permission / access</th><th>Last scan</th><th>Last success</th><th>Next scan</th><th>Failures / last error</th><th>Jobs observed / new</th></tr></thead><tbody>{sourceHealth.items.map((source) => <tr key={source.id}><td><strong>{source.name || source.type}</strong><small>{DISCOVERY_PROVIDER_LABELS[source.type] || source.type}{source.country ? ` · ${source.country}` : ''}</small></td><td><span className={statusClass(source.health)}>{DISCOVERY_HEALTH_LABELS[source.health] || source.health}</span></td><td>{source.permissionStatus} · {source.enabled ? 'enabled' : 'disabled'}<small>{source.permissionReferenceAvailable ? 'reference recorded' : 'reference missing'}</small></td><td>{formatDashboardTime(source.lastScanAt)}</td><td>{formatDashboardTime(source.lastSuccessfulScanAt)}</td><td>{formatDashboardTime(source.nextScheduledScanAt)}</td><td>{formatDashboardCount(source.consecutiveFailures)} consecutive<small>{source.lastFailureReason || 'No current failure code'}</small></td><td>{formatDashboardCount(source.jobsObserved)} observed<small>{formatDashboardCount(source.newJobsDiscovered)} new</small></td></tr>)}</tbody></table></div>}
                 <div className="discovery-coverage-summary"><span>Approved <strong>{formatDashboardCount(dashboard.coverage?.approved)}</strong></span><span>Enabled <strong>{formatDashboardCount(dashboard.coverage?.enabled)}</strong></span><span>Successfully scanned <strong>{formatDashboardCount(dashboard.coverage?.successfullyScanned)}</strong></span><span>Permission review <strong>{formatDashboardCount(dashboard.coverage?.pendingReview)}</strong></span></div>
                 {dashboard.coverage?.locations?.length > 0 && <details className="discovery-location-details"><summary>Observed job locations ({dashboard.coverage.locations.length})</summary><div>{dashboard.coverage.locations.map((location, index) => <span key={`${location.country}-${location.city}-${index}`}>{[location.city, location.country].filter(Boolean).join(', ') || 'Location not listed'} <strong>{formatDashboardCount(location.observedJobs)}</strong></span>)}</div></details>}
                 <p className="discovery-coverage-footnote">Coverage reflects configured sources and observed jobs. It does not represent the full job market or the complete internet.</p>
@@ -278,7 +305,7 @@ export default function DiscoveryDashboardPage() {
                 <div className="discovery-budget-list">{budgetUsage.map((budget) => {
                   const limit = budget.requestLimit || 0
                   const percentage = limit > 0 ? Math.min(100, (budget.requestsUsed / limit) * 100) : 0
-                  return <article key={budget.provider}><div className="discovery-budget-heading"><strong>{DISCOVERY_PROVIDER_LABELS[budget.provider] || budget.provider}</strong><span>{budget.status === 'configured' ? `${formatDashboardCount(budget.requestsUsed)} / ${formatDashboardCount(limit)} requests` : 'No local request limit'}</span></div><div className="discovery-budget-track" role="progressbar" aria-label={`${budget.provider} monthly requests used`} aria-valuemin="0" aria-valuemax={limit || 1} aria-valuenow={limit ? Math.min(budget.requestsUsed, limit) : 0}><span style={{ width: `${percentage}%` }} /></div>{budget.creditLimit !== null && <small>{formatDashboardCount(budget.creditsUsed)} / {formatDashboardCount(budget.creditLimit)} credits</small>}{budget.provider === 'tavily' && <small>Extraction: {formatDashboardCount(budget.extractionRequestsUsed)} / {formatDashboardCount(budget.extractionRequestLimit)} requests · {formatDashboardCount(budget.extractionCreditsUsed)} / {formatDashboardCount(budget.extractionCreditLimit)} credits</small>}</article>
+                  return <article key={budget.provider}><div className="discovery-budget-heading"><strong>{DISCOVERY_PROVIDER_LABELS[budget.provider] || budget.provider}</strong><span>{budget.status === 'ready' ? `${formatDashboardCount(budget.requestsUsed)} / ${formatDashboardCount(limit)} requests` : budget.status.replaceAll('_', ' ')}</span></div><div className="discovery-budget-track" role="progressbar" aria-label={`${budget.provider} monthly requests used`} aria-valuemin="0" aria-valuemax={limit || 1} aria-valuenow={limit ? Math.min(budget.requestsUsed, limit) : 0}><span style={{ width: `${percentage}%` }} /></div>{budget.creditLimit !== null && <small>{formatDashboardCount(budget.creditsUsed)} / {formatDashboardCount(budget.creditLimit)} credits</small>}{budget.provider === 'tavily' && <small>Extraction {budget.extractionStatus?.replaceAll('_', ' ') || 'unavailable'}: {formatDashboardCount(budget.extractionRequestsUsed)} / {formatDashboardCount(budget.extractionRequestLimit)} requests · {formatDashboardCount(budget.extractionCreditsUsed)} / {formatDashboardCount(budget.extractionCreditLimit)} credits</small>}</article>
                 })}</div>
               </section>
             </div>
@@ -286,12 +313,14 @@ export default function DiscoveryDashboardPage() {
             <section className="discovery-panel">
               <div className="discovery-panel-heading"><div><span className="eyebrow eyebrow--green"><BarChart3 size={13} aria-hidden="true" /> QUERY PERFORMANCE</span><h2>Search groups</h2></div><span>Query text and candidate identity are not shown.</span></div>
               {!queryMetrics?.items?.length ? <EmptyPanel title="No query quality samples" detail="Hashed query group metrics will appear as provider runs complete." /> : <div className="discovery-table-scroll"><table className="discovery-table"><thead><tr><th>Provider / query kind</th><th>Cohort</th><th>Runs</th><th>Results</th><th>Verified jobs</th><th>Relevant matches</th></tr></thead><tbody>{queryMetrics.items.map((item, index) => <tr key={`${item.provider}-${item.queryKind}-${item.cohortKey}-${index}`}><td><strong>{DISCOVERY_PROVIDER_LABELS[item.provider] || item.provider}</strong><small>{item.queryKind}</small></td><td><code>{item.cohortKey || 'Unknown cohort'}</code></td><td>{formatDashboardCount(item.queryRuns)}</td><td>{formatDashboardCount(item.results_returned)}</td><td>{formatDashboardCount(item.verified_jobs)} <small>{formatDashboardRate(item.quality?.sourceVerificationRate)}</small></td><td>{formatDashboardCount(item.relevant_matches)} <small>{formatDashboardRate(item.quality?.relevanceRate)}</small></td></tr>)}</tbody></table></div>}
-              {queryMetrics?.hasMore && <button className="secondary-button discovery-load-more" type="button" onClick={() => setQueryPage((page) => page + 1)}>Load more query groups</button>}
+              {(queryMetrics?.hasMore || queryPage > 1) && <div className="discovery-pagination"><button className="secondary-button discovery-load-more" type="button" onClick={() => setQueryPage((page) => Math.max(1, page - 1))} disabled={queryPage <= 1}>Previous query page</button><span>Page {queryMetrics?.page || queryPage}</span><button className="secondary-button discovery-load-more" type="button" onClick={() => setQueryPage((page) => page + 1)} disabled={!queryMetrics?.hasMore}>Next query page</button></div>}
             </section>
 
             <section className="discovery-panel">
               <div className="discovery-panel-heading"><div><span className="eyebrow eyebrow--green"><Clock3 size={13} aria-hidden="true" /> RUN HISTORY</span><h2>Recent discovery runs</h2></div><span>{formatDashboardCount(runs?.total)} matching runs</span></div>
-              {!runs?.items?.length ? <EmptyPanel title="No runs in this range" detail="Completed and failed runs will be listed here." /> : <div className="discovery-run-list">{runs.items.map((run) => <article key={run.id} className="discovery-run-item"><div className="discovery-run-primary"><div><strong>{DISCOVERY_PROVIDER_LABELS[run.provider] || run.provider || 'Discovery run'}</strong><small>{formatDashboardTime(run.started_at)} · {run.run_type}</small></div><span className={statusClass(run.status)}>{run.status}</span></div><div className="discovery-run-stats"><span>{formatDashboardCount(run.metrics?.results_returned)} results</span><span>{formatDashboardCount(run.metrics?.jobs_saved)} new jobs</span><span>{formatDashboardCount(run.metrics?.credits_consumed)} credits</span>{run.error_code && <span className="discovery-error-code">{run.error_code}</span>}</div><button className="discovery-run-detail-button" type="button" onClick={() => openRun(run.id)} disabled={detailLoading}>{detailLoading && selectedRun?.run?.id === run.id ? 'Loading details' : selectedRun?.run?.id === run.id ? 'Hide query detail' : 'View query detail'}</button>{selectedRun?.run?.id === run.id && <div className="discovery-run-detail">{detailError && <p role="alert">{detailError}</p>}{selectedRun.queryGroups?.length ? selectedRun.queryGroups.map((group, index) => <div key={`${group.query_kind}-${group.cohortKey}-${index}`}><strong>{group.query_kind}</strong><span>cohort {group.cohortKey} · {formatDashboardCount(group.queries_attempted)} requests · {formatDashboardCount(group.results_returned)} results · {group.priority_adjustment > 0 ? '+' : ''}{group.priority_adjustment} priority ({group.priority_reason})</span></div>) : <span>No per-query metrics were recorded for this run.</span>}{selectedRun.queryGroupsTruncated && <small>Only the first 100 query groups are shown.</small>}</div>}</article>)}</div>}
+              {!runs?.items?.length ? <EmptyPanel title="No runs in this range" detail="Completed and failed runs will be listed here." /> : <div className="discovery-run-list">{runs.items.map((run) => <article key={run.id} className="discovery-run-item"><div className="discovery-run-primary"><div><strong>{DISCOVERY_PROVIDER_LABELS[run.provider] || run.provider || 'Discovery run'}</strong><small>{formatDashboardTime(run.started_at)} · {run.run_type}</small></div><span className={statusClass(run.status)}>{run.status}</span></div><div className="discovery-run-stats"><span>{formatDashboardCount(run.metrics?.results_returned)} results</span><span>{formatDashboardCount(run.metrics?.jobs_saved)} new jobs</span><span>{formatDashboardCount(run.metrics?.credits_consumed)} credits</span>{run.error_code && <span className="discovery-error-code">{run.error_code}</span>}</div><button className="discovery-run-detail-button" type="button" onClick={() => openRun(run.id)} disabled={detailLoading}>{detailLoading ? 'Loading details' : selectedRun?.run?.id === run.id ? 'Hide query detail' : 'View query detail'}</button>{selectedRun?.run?.id === run.id && <div className="discovery-run-detail">{selectedRun.queryGroups?.length ? selectedRun.queryGroups.map((group, index) => <div key={`${group.query_kind}-${group.cohortKey}-${index}`}><strong>{group.query_kind}</strong><span>cohort {group.cohortKey} · {formatDashboardCount(group.queries_attempted)} requests · {formatDashboardCount(group.results_returned)} results · {group.priority_adjustment > 0 ? '+' : ''}{group.priority_adjustment} priority ({group.priority_reason})</span></div>) : <span>No per-query metrics were recorded for this run.</span>}{selectedRun.queryGroupsTruncated && <small>Only the first 100 query groups are shown.</small>}</div>}</article>)}</div>}
+              {detailError && <p className="discovery-detail-error" role="alert">{detailError}</p>}
+              {runs?.pageCount > 1 && <div className="discovery-pagination"><button className="secondary-button discovery-load-more" type="button" onClick={() => setRunPage((page) => Math.max(1, page - 1))} disabled={runPage <= 1}>Previous runs</button><span>Page {runs.page} of {runs.pageCount}</span><button className="secondary-button discovery-load-more" type="button" onClick={() => setRunPage((page) => page + 1)} disabled={runPage >= runs.pageCount}>Next runs</button></div>}
             </section>
           </>
         )}

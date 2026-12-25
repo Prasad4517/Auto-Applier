@@ -39,7 +39,7 @@ async function verifyResumeSchema() {
     'processing_attempts', 'processing_started_at', 'next_attempt_at',
     'processing_error_code', 'malware_scan_status', 'ai_processing_consent_at',
   ];
-  const requiredProfileColumns = ['full_name', 'full_time_experience_months', 'internship_experience_months', 'linkedin_url', 'github_url'];
+  const requiredProfileColumns = ['full_name', 'full_time_experience_months', 'internship_experience_months', 'linkedin_url', 'github_url', 'portfolio_url'];
   const missing = [
     ...requiredResumeColumns.filter((column) => !resumeColumns[column]).map((column) => `resumes.${column}`),
     ...requiredProfileColumns.filter((column) => !profileColumns[column]).map((column) => `user_profiles.${column}`),
@@ -93,10 +93,11 @@ async function verifyDiscoverySchema() {
     ...['draft_subject', 'draft_body', 'drafted_at', 'user_approved_at'].filter((column) => !applicationColumns[column]).map((column) => `applications.${column}`),
     ...['usage_date', 'requests_used'].filter((column) => !dailyUsageColumns[column]).map((column) => `discovery_daily_usage.${column}`),
     ...[
-      'status', 'provider', 'source_id', 'api_requests', 'started_at', 'finished_at', 'queries_executed', 'results_returned',
-      'unique_jobs_discovered', 'verified_jobs', 'fresh_jobs', 'email_application_jobs', 'portal_application_jobs',
-      'walkin_drives', 'duplicate_candidates', 'rejected_results', 'provider_failures', 'failed_requests', 'credits_consumed',
-      'extraction_attempts', 'extraction_successes', 'jobs_with_duplicate_candidate', 'evaluated_matches', 'relevant_matches', 'duration_ms',
+      'run_type', 'status', 'provider', 'source_id', 'api_requests', 'results_seen', 'pages_processed', 'jobs_saved', 'drives_saved',
+      'started_at', 'finished_at', 'queries_executed', 'results_returned', 'unique_jobs_discovered', 'verified_jobs', 'fresh_jobs',
+      'email_application_jobs', 'portal_application_jobs', 'walkin_drives', 'duplicate_candidates', 'rejected_results', 'provider_failures',
+      'failed_requests', 'credits_consumed', 'extraction_attempts', 'extraction_successes', 'jobs_with_duplicate_candidate',
+      'evaluated_matches', 'relevant_matches', 'duration_ms', 'error_code',
     ].filter((column) => !runColumns[column]).map((column) => `discovery_runs.${column}`),
     ...['source_type', 'source_key', 'company_name', 'board_identifier', 'source_config', 'permission_status', 'permission_reference', 'discovery_origin', 'discovered_from_search_result_id', 'board_validation_status', 'board_validated_at', 'board_validation_code', 'enabled', 'scan_interval_minutes', 'request_limit_per_run', 'result_limit_per_run', 'retention_days', 'last_scanned_at', 'last_error_code']
       .filter((column) => !sourceColumns[column]).map((column) => `discovery_sources.${column}`),
@@ -114,7 +115,12 @@ async function verifyDiscoverySchema() {
   if (!hasQueryMetrics) missing.push('discovery_query_metrics table (apply the 6F quality-metrics migration)');
   if (!hasSearchResultQueries) missing.push('discovery_search_result_queries table (apply the 6F quality-metrics migration)');
   if (hasQueryMetrics) {
-    for (const column of ['run_id', 'provider', 'query_hash', 'cohort_hash', 'query_kind', 'queries_attempted', 'results_returned', 'extraction_attempts', 'extraction_successes', 'verified_jobs', 'evaluated_matches', 'relevant_matches', 'priority_adjustment', 'priority_reason']) {
+    for (const column of [
+      'run_id', 'provider', 'query_hash', 'cohort_hash', 'query_kind', 'priority_score', 'priority_adjustment', 'priority_reason',
+      'queries_attempted', 'results_returned', 'failed_requests', 'extraction_attempts', 'extraction_successes', 'verified_jobs',
+      'fresh_verified_jobs', 'email_application_jobs', 'duplicate_candidates', 'jobs_with_duplicate_candidate', 'rejected_results',
+      'evaluated_matches', 'relevant_matches', 'credits_consumed',
+    ]) {
       if (!queryMetricColumns[column]) missing.push(`discovery_query_metrics.${column}`);
     }
     for (const name of ['discovery_query_metrics_run_group_uq', 'discovery_query_metrics_provider_kind_created_idx', 'discovery_query_metrics_group_created_idx']) {

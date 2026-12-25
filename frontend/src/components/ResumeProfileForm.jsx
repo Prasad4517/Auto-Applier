@@ -23,6 +23,16 @@ function parseLines(value) {
   return value.split(/[\n,]/).map((part) => part.trim()).filter(Boolean)
 }
 
+function formatExperience(months) {
+  if (!Number.isInteger(months) || months < 0) return 'Unknown'
+  const years = Math.floor(months / 12)
+  const remainingMonths = months % 12
+  const parts = []
+  if (years) parts.push(`${years} ${years === 1 ? 'year' : 'years'}`)
+  if (remainingMonths || !years) parts.push(`${remainingMonths} ${remainingMonths === 1 ? 'month' : 'months'}`)
+  return parts.join(' ')
+}
+
 function CollectionHeading({ title, count, onAdd, addLabel }) {
   return (
     <div className="profile-section-heading">
@@ -71,13 +81,14 @@ export default function ResumeProfileForm({ profile, onChange, onSubmit, submitt
           <Field label="Current location" value={profile.current_location} onChange={(value) => set('current_location', value)} />
           <Field label="LinkedIn profile URL" type="url" value={profile.linkedin_url} onChange={(value) => set('linkedin_url', value)} placeholder="https://www.linkedin.com/in/your-profile" />
           <Field label="GitHub profile URL" type="url" value={profile.github_url} onChange={(value) => set('github_url', value)} placeholder="https://github.com/your-username" />
+          <Field label="Portfolio or personal website" type="url" value={profile.portfolio_url} onChange={(value) => set('portfolio_url', value)} placeholder="https://your-portfolio.com" />
           <Field label="Professional headline" value={profile.headline} onChange={(value) => set('headline', value)} />
           <Area label="Professional summary" value={profile.summary} onChange={(value) => set('summary', value)} rows={4} />
         </div>
         <div className="experience-summary">
           <span>Experience calculated from reviewed employment dates</span>
-          <strong>{profile.total_experience_months == null ? 'Unknown' : `${profile.total_experience_months} months`} total professional</strong>
-          <small>{profile.full_time_experience_months == null ? 'Full-time: unknown' : `Full-time: ${profile.full_time_experience_months} months`} · {profile.internship_experience_months == null ? 'Internships: unknown' : `Internships: ${profile.internship_experience_months} months`}</small>
+          <strong>{formatExperience(profile.total_experience_months)} total professional experience</strong>
+          <small>Full-time: {formatExperience(profile.full_time_experience_months)} · Internships: {formatExperience(profile.internship_experience_months)}</small>
           {readOnlyExperience && <small>Experience totals update after you save the profile.</small>}
         </div>
       </section>

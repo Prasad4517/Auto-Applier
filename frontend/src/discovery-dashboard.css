@@ -15,7 +15,7 @@
 .discovery-alert a { color: #36724c; font-weight: 700; }
 .discovery-alert--warning, .discovery-alert--attention { border-color: #efdfc4; color: #7a603c; background: #fffaf0; }
 .discovery-alert--info { border-color: #e0e8e1; color: #617366; background: #f8fbf7; }
-.discovery-metric-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 11px; }
+.discovery-metric-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 11px; }
 .discovery-metric-card { display: grid; min-width: 0; grid-template-columns: 30px minmax(0, 1fr); align-items: center; column-gap: 9px; padding: 14px; border: 1px solid #e4eae3; border-radius: 11px; background: #fff; }
 .discovery-metric-icon { display: grid; width: 30px; height: 30px; grid-row: span 2; place-items: center; border-radius: 8px; color: #4b7958; background: #eef5eb; }
 .discovery-metric-label { overflow: hidden; color: #77847b; font-size: 10px; text-overflow: ellipsis; white-space: nowrap; }
@@ -83,6 +83,8 @@
 .discovery-budget-track { height: 7px; overflow: hidden; border-radius: 8px; background: #edf2eb; }
 .discovery-budget-track > span { display: block; height: 100%; border-radius: inherit; background: #62936a; transition: width .2s ease; }
 .discovery-load-more { min-height: 32px; margin-top: 12px; font-size: 9px; }
+.discovery-pagination { display: flex; align-items: center; justify-content: flex-end; gap: 9px; color: #8b968d; font-size: 9px; }
+.discovery-detail-error { margin: 10px 0 0; color: #96554d; font-size: 9px; }
 .discovery-run-list { display: grid; gap: 8px; }
 .discovery-run-item { padding: 11px; border: 1px solid #edf0eb; border-radius: 8px; background: #fff; }
 .discovery-run-primary { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
@@ -122,6 +124,7 @@
   .discovery-filter-bar label:first-child { grid-column: 1 / -1; }
   .discovery-provider-list article { grid-template-columns: minmax(0, 1fr) auto; }
   .discovery-provider-list article > small { grid-column: 2; }
+  .discovery-pagination { flex-wrap: wrap; }
 }
 @media (max-width: 520px) {
   .discovery-title-row { flex-direction: column; gap: 12px; }

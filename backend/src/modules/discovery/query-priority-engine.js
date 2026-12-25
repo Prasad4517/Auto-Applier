@@ -23,9 +23,10 @@ function groupKey(query) {
   const cohort = typeof query?.cohortHash === 'string' && /^[a-f\d]{64}$/i.test(query.cohortHash)
     ? query.cohortHash.toLowerCase()
     : DISCOVERY_QUERY_COHORT_NONE;
-  return cohort === DISCOVERY_QUERY_COHORT_NONE
-    ? `${cohort}:${query?.kind || query?.queryKind || 'unknown'}`
-    : cohort;
+  const kind = typeof (query?.kind || query?.queryKind) === 'string'
+    ? (query.kind || query.queryKind).toLowerCase()
+    : 'unknown';
+  return `${cohort}:${kind}`;
 }
 
 function performanceKey(queryHashValue, cohortHash) {
@@ -140,8 +141,8 @@ function selectFairQueries(queries, maximum) {
     const missing = exploration.filter((query) => !selected.includes(query)).slice(0, explorationLimit - selectedExploration);
     for (const query of missing) {
       const replaceIndex = selected.map((item, index) => ({ item, index }))
-        .reverse()
-        .find(({ item }) => item.priorityReason === 'productive_history' || item.priorityReason === 'steady_history')?.index;
+        .filter(({ item }) => item.priorityReason !== 'new_query_exploration' && item.priorityReason !== 'insufficient_sample')
+        .sort((left, right) => (left.item.priorityScore || 0) - (right.item.priorityScore || 0) || right.index - left.index)[0]?.index;
       if (replaceIndex === undefined) break;
       selected.splice(replaceIndex, 1, query);
     }

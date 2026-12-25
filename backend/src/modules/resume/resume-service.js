@@ -1,9 +1,12 @@
 'use strict';
 
 const { randomUUID } = require('node:crypto');
+const { Op } = require('sequelize');
 const AppError = require('../../errors/app-error');
 const resumeSettings = require('../../config/resume-settings');
 const { Application, JobMatch, Resume, UserProfile, sequelize } = require('../../models');
+const { PROFILE_LINK_FIELDS, RESUME_PROFILE_DRAFT_SOURCE } = require('../../constants/resume-constants');
+const { profileFromExtraction } = require('./resume-profile-mapper');
 const { profileSchema } = require('./resume-schema');
 const { calculateExperience, normalizeSkillName } = require('./resume-validator');
 const {
@@ -92,7 +95,7 @@ function prepareProfile(input) {
       phone = `${phone.startsWith('+') ? '+' : ''}${digits}`;
     }
   }
-  for (const field of ['linkedin_url', 'github_url']) {
+  for (const field of PROFILE_LINK_FIELDS) {
     const value = normalizedText(profile[field]);
     if (!value) continue;
     try {
@@ -168,6 +171,7 @@ function prepareProfile(input) {
     current_location: normalizedText(profile.current_location),
     linkedin_url: normalizedText(profile.linkedin_url),
     github_url: normalizedText(profile.github_url),
+    portfolio_url: normalizedText(profile.portfolio_url),
     current_job_title: normalizedText(profile.current_job_title),
     total_experience_months: experience.total,
     full_time_experience_months: experience.fullTime,
@@ -198,6 +202,9 @@ function profileDto(profile) {
         summary: null,
         phone: null,
         current_location: null,
+        linkedin_url: null,
+        github_url: null,
+        portfolio_url: null,
         current_job_title: null,
         total_experience_months: null,
         full_time_experience_months: null,
@@ -371,7 +378,31 @@ async function confirmResume(userId, resumeId, input) {
 
 async function getProfile(userId) {
   const profile = await UserProfile.findOne({ where: { user_id: userId } });
-  return profileDto(profile);
+  if (profile) return profileDto(profile);
+
+  const resume = await Resume.findOne({
+    where: {
+      user_id: userId,
+      parsing_status: { [Op.in]: ['review_required', 'completed'] },
+      extracted_data: { [Op.ne]: null },
+    },
+    attributes: ['id', 'extracted_data'],
+    order: [['created_at', 'DESC']],
+  });
+  if (!resume?.extracted_data) return profileDto(null);
+
+  try {
+    const draft = prepareProfile(profileFromExtraction(resume.extracted_data));
+    console.info('Candidate profile fields prefilled from a processed resume draft.');
+    return {
+      exists: false,
+      source: RESUME_PROFILE_DRAFT_SOURCE,
+      profile: { ...profileDto(null).profile, ...draft },
+    };
+  } catch (error) {
+    console.error('Candidate profile resume prefill was skipped because extracted data failed profile validation.');
+    return profileDto(null);
+  }
 }
 
 async function updateProfile(userId, input) {

@@ -72,6 +72,7 @@ test('source health distinguishes permission, configuration, scan and retry stat
   assert.equal(sourceHealthState({ ...base, enabled: false }, null, null, NOW), 'disabled');
   assert.equal(sourceHealthState({ ...base, source_type: 'jooble' }, null, null, NOW, false), 'not_configured');
   assert.equal(sourceHealthState(base, null, null, NOW), 'never_scanned');
+  assert.equal(sourceHealthState(base, { failure_count: 1, next_run_at: future }, null, NOW), 'backoff');
   assert.equal(sourceHealthState(base, { failure_count: 1, next_run_at: future }, { status: 'failed' }, NOW), 'backoff');
   assert.equal(sourceHealthState(base, { failure_count: 1 }, { status: 'failed' }, NOW), 'failed');
   assert.equal(sourceHealthState(base, { failure_count: 1 }, { status: 'partial' }, NOW), 'degraded');

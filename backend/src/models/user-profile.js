@@ -17,6 +17,7 @@ module.exports = (sequelize, DataTypes) => {
     current_location: { type: DataTypes.STRING(255), allowNull: true },
     linkedin_url: { type: DataTypes.STRING(1000), allowNull: true },
     github_url: { type: DataTypes.STRING(1000), allowNull: true },
+    portfolio_url: { type: DataTypes.STRING(1000), allowNull: true },
     total_experience_months: { type: DataTypes.INTEGER.UNSIGNED, allowNull: true, defaultValue: null },
     full_time_experience_months: { type: DataTypes.INTEGER.UNSIGNED, allowNull: true, defaultValue: null },
     internship_experience_months: { type: DataTypes.INTEGER.UNSIGNED, allowNull: true, defaultValue: null },

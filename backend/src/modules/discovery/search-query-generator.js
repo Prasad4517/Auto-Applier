@@ -1,7 +1,10 @@
 'use strict';
 
 const crypto = require('node:crypto');
-const { EMAIL_INTENT_QUERY_TEMPLATES } = require('../../constants/discovery-constants');
+const {
+  DISCOVERY_QUERY_CANDIDATE_POOL_MAX,
+  EMAIL_INTENT_QUERY_TEMPLATES,
+} = require('../../constants/discovery-constants');
 
 const DEFAULT_ROLES = Object.freeze([
   'Software Developer', 'Software Engineer', 'Java Developer', 'Backend Developer',
@@ -210,7 +213,7 @@ function synonymsForSkill(skill) {
 }
 
 function buildSearchQueries(profiles, limit, runNumber = 0, companySources = []) {
-  const maximum = Number.isSafeInteger(limit) && limit > 0 ? Math.min(limit, 50) : 0;
+  const maximum = Number.isSafeInteger(limit) && limit > 0 ? Math.min(limit, DISCOVERY_QUERY_CANDIDATE_POOL_MAX) : 0;
   if (!maximum) return [];
   const cohorts = buildCandidateCohorts(profiles);
   const queries = new Map();

@@ -341,6 +341,7 @@ test('provider budget exhaustion stops before any provider request', async () =>
   assert.equal(repository.reservations[0].credits, 2);
   assert.equal(result.status, 'skipped');
   assert.equal(result.stopCode, 'TAVILY_LOCAL_CREDIT_BUDGET_EXHAUSTED');
+  assert.equal(result.queryMetrics[0].attempted === true, false);
 });
 
 test('retryable provider failures charge the conservative estimate and keep failed query on backoff while exploration continues', async () => {

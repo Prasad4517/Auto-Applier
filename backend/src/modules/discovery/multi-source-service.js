@@ -241,7 +241,11 @@ async function scanSourceLocked(source, runType, providers) {
     const apiRequests = Array.isArray(fetched) ? 1 : (Number.isSafeInteger(fetched?.apiRequests) ? fetched.apiRequests : 1);
     if (apiRequests > 1) runMetrics.recordApiRequests(apiRequests - 1);
     runMetrics.recordResultsReturned(rawJobs.length);
-    if (apiRequests > requestLimit) throw new AppError(429, 'SOURCE_REQUEST_LIMIT_EXCEEDED', 'The source exceeded its configured request limit.');
+    if (apiRequests > requestLimit) {
+      runMetrics.recordProviderFailure();
+      runMetrics.recordFailedRequest();
+      throw new AppError(429, 'SOURCE_REQUEST_LIMIT_EXCEEDED', 'The source exceeded its configured request limit.');
+    }
     const boundedJobs = rawJobs.slice(0, Math.min(source.result_limit_per_run || settings.maxSourceResultsPerRun, settings.maxSourceResultsPerRun));
     console.info('[discovery][source] Provider fetch completed.', {
       sourceId: source.id,
@@ -261,6 +265,9 @@ async function scanSourceLocked(source, runType, providers) {
       }
       const saved = await saveNormalizedJob(source, normalized, now);
       runMetrics.recordPageProcessed();
+      const matchSummary = saved.job.verification_status === 'verified_from_source'
+        ? await persistMatches(profiles, saved.job, 'job')
+        : null;
       runMetrics.recordOpportunity({
         id: saved.job.id,
         created: saved.created,
@@ -271,8 +278,8 @@ async function scanSourceLocked(source, runType, providers) {
         hrEmail: saved.job.hr_email,
         applicationUrl: saved.job.application_url,
         duplicateCandidates: saved.duplicateCandidates,
+        evaluatedMatches: matchSummary?.evaluations || [],
       });
-      if (saved.job.verification_status === 'verified_from_source') await persistMatches(profiles, saved.job, 'job');
     }
     const retentionDays = Number.isSafeInteger(source.retention_days) && source.retention_days > 0
       ? source.retention_days
@@ -330,7 +337,10 @@ async function scanSourceLocked(source, runType, providers) {
       updated_at: new Date(),
     }).catch(() => {});
     await source.update({ last_scanned_at: new Date(), last_error_code: code }).catch(() => {});
-    if (providerCallStarted && !providerFetchCompleted) runMetrics.recordProviderFailure();
+    if (providerCallStarted && !providerFetchCompleted) {
+      runMetrics.recordProviderFailure();
+      runMetrics.recordFailedRequest();
+    }
     await run.update({
       status: 'failed',
       error_code: code,
@@ -360,7 +370,11 @@ async function scanSourceLocked(source, runType, providers) {
 async function runRegisteredSources({ runType = 'manual', sourceId = null, providers = createProviderRegistry(), now = new Date() } = {}) {
   if (!['manual', 'scheduled'].includes(runType)) throw new AppError(400, 'INVALID_DISCOVERY_RUN_TYPE', 'The discovery run type is invalid.');
   assertGloballyEnabled();
-  const where = { enabled: true, permission_status: 'approved', permission_reference: { [Op.ne]: null } };
+  const where = {
+    enabled: true,
+    permission_status: 'approved',
+    permission_reference: { [Op.and]: [{ [Op.ne]: null }, { [Op.ne]: '' }] },
+  };
   if (sourceId) where.id = sourceId;
   const sources = await DiscoverySource.findAll({
     where,
@@ -403,7 +417,11 @@ async function getSourceSummary() {
   const [total, approved, enabled] = await Promise.all([
     DiscoverySource.count(),
     DiscoverySource.count({ where: { permission_status: 'approved' } }),
-    DiscoverySource.count({ where: { enabled: true, permission_status: 'approved', permission_reference: { [Op.ne]: null } } }),
+    DiscoverySource.count({ where: {
+      enabled: true,
+      permission_status: 'approved',
+      permission_reference: { [Op.and]: [{ [Op.ne]: null }, { [Op.ne]: '' }] },
+    } }),
   ]);
   return { total, approved, enabled };
 }

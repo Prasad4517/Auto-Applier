@@ -6,3 +6,4 @@ export const RESUME_UPLOAD_ACCEPT = '.pdf,.docx,.rtf,application/pdf,application
 export const RESUME_PROCESSING_CONSENT_MESSAGE = 'Agree to have Auto-Applier extract resume details before uploading.'
 export const RESUME_PROCESSING_CONSENT_COPY = 'I agree to have Auto-Applier extract details from this resume on its backend. No external AI provider receives the document. Extracted details wait for my review before they are saved to my profile.'
 export const RESUME_TOO_LARGE_MESSAGE = `Resume files must be ${RESUME_MAX_UPLOAD_LABEL} or smaller.`
+export const CANDIDATE_PROFILE_LINK_FIELDS = Object.freeze(['linkedin_url', 'github_url', 'portfolio_url'])

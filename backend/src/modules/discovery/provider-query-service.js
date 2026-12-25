@@ -12,7 +12,10 @@ const { createProviderQueryEngine } = require('./provider-query-engine');
 const { createAtsBoardDiscoveryService } = require('./ats-board-discovery');
 const { createSearchResultIngestionService } = require('./search-result-ingestion-service');
 const { createDiscoveryRunMetrics } = require('./discovery-run-metrics');
-const { DISCOVERY_TARGET_PROFILE_EMAIL } = require('../../constants/discovery-constants');
+const {
+  DISCOVERY_QUERY_METRIC_FIELDS,
+  DISCOVERY_TARGET_PROFILE_EMAIL,
+} = require('../../constants/discovery-constants');
 
 const LOCK_NAME = 'auto_applier_provider_search_v1';
 
@@ -82,20 +85,7 @@ function createProviderQueryService({
       priority_score: group.priorityScore,
       priority_adjustment: group.priorityAdjustment,
       priority_reason: group.priorityReason,
-      queries_attempted: group.queries_attempted,
-      results_returned: group.results_returned,
-      failed_requests: group.failed_requests,
-      extraction_attempts: group.extraction_attempts,
-      extraction_successes: group.extraction_successes,
-      verified_jobs: group.verified_jobs,
-      fresh_verified_jobs: group.fresh_verified_jobs,
-      email_application_jobs: group.email_application_jobs,
-      duplicate_candidates: group.duplicate_candidates,
-      jobs_with_duplicate_candidate: group.jobs_with_duplicate_candidate,
-      rejected_results: group.rejected_results,
-      evaluated_matches: group.evaluated_matches,
-      relevant_matches: group.relevant_matches,
-      credits_consumed: group.credits_consumed,
+      ...Object.fromEntries(DISCOVERY_QUERY_METRIC_FIELDS.map((field) => [field, group[field]])),
     }));
     await queryMetricModel.bulkCreate(rows);
     return rows.length;
@@ -117,7 +107,7 @@ function createProviderQueryService({
           email_verified_at: { [Op.not]: null },
           email: DISCOVERY_TARGET_PROFILE_EMAIL,
         },
-        attributes: [],
+        attributes: ['id'],
       }],
     });
     return profiles.map((profile) => profile.get({ plain: true }));
@@ -157,7 +147,11 @@ function createProviderQueryService({
       const [profiles, companySources] = await Promise.all([
         loadSearchProfiles(),
         sourceModel.findAll({
-          where: { enabled: true, permission_status: 'approved', permission_reference: { [Op.ne]: null } },
+          where: {
+            enabled: true,
+            permission_status: 'approved',
+            permission_reference: { [Op.and]: [{ [Op.ne]: null }, { [Op.ne]: '' }] },
+          },
           attributes: ['company_name', 'created_at', 'permission_reference'],
           order: [['created_at', 'DESC']],
           limit: 100,
@@ -209,6 +203,7 @@ function createProviderQueryService({
               results: queryMetric.resultsReturned || 0,
               failures: queryMetric.failedRequests || 0,
               credits: queryMetric.creditsConsumed || 0,
+              attempted: queryMetric.attempted === true,
             });
             if (queryMetric.failedRequests > 0) runMetrics.recordFailedRequest(queryMetric.failedRequests);
           }
